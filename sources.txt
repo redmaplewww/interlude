@@ -16,6 +16,14 @@ https://creativecommons.org/licenses/by-nc/4.0/
 清除卡片标记，将读音、简体中文释义和例句分栏，外来语用片假名词头代替词源，按读音整理。
 原作者未对本应用提供背书。原始许可全文如下。
 
+领域导学内置微课参考大纲
+内置《Agent 开发》《RAG 与检索引擎》《提示与上下文工程》导学正文、正误示例与自测题均为独立原创编写，章节体系参考以下宽松许可开源课程（原作者未对本应用提供背书）：
+- microsoft/ai-agents-for-beginners (MIT) · https://github.com/microsoft/ai-agents-for-beginners
+- huggingface/agents-course (Apache-2.0) · https://github.com/huggingface/agents-course
+- anthropics/courses (MIT) · https://github.com/anthropics/courses
+- langchain-ai/langchain-academy (MIT) · https://github.com/langchain-ai/langchain-academy
+- dair-ai/Prompt-Engineering-Guide (MIT) · https://github.com/dair-ai/Prompt-Engineering-Guide
+
 BSD 3-Clause License
 
 Copyright (c) 2022-2026, KyleBing

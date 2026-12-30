@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from study import Study, DECK, DAYS
+from study import Study, DECK
 from composer import Binding, Surface, placement, Reader, Probe, Target, Pending, resolve
 from watchers import Submission, Gate, ZCode, Antigravity, read_source
 
@@ -240,10 +240,16 @@ class Learning(unittest.TestCase):
         self.assertEqual(self.s.snapshot(self.now+599)['next']['word'],b)
         self.assertEqual(self.s.snapshot(self.now+600)['next']['word'],a)
         self.assertTrue(self.s.snapshot(self.now)['deck'][0]['trouble'])
-        for i,days in enumerate(DAYS,1):
-            self.assertEqual(self.s.rate(a,i,'known',self.now),days*86400)
+        due = self.now + 600
+        for i in range(1, 4):
+            card = self.s.snapshot(due)['next']
+            self.assertEqual(card['id'], a)
+            delay = self.s.rate(a, i, 'known', due)
+            self.assertEqual(delay, card['intervals'][2])
+            due += delay
         self.assertFalse(self.s.snapshot(self.now)['deck'][0]['trouble'])
-        self.assertEqual(self.s.rate(a,len(DAYS)+1,'hard',self.now),86400)
+        forecast = self.s.next_card(due)['intervals'][1]
+        self.assertEqual(self.s.rate(a,4,'hard',due),forecast)
         self.assertEqual(self.s.snapshot(self.now)['today'],1)
 
     def test_deck(self):
@@ -251,7 +257,8 @@ class Learning(unittest.TestCase):
             self.assertIn(card['word'],card['example'])
             self.s.rate(card['word'],0,'known',self.now)
         self.assertIsNone(self.s.snapshot(self.now)['next'])
-        self.assertEqual(self.s.snapshot(self.now+86400)['pending'],len(DECK))
+        self.assertEqual(self.s.snapshot(self.now+86400)['pending'],0)
+        self.assertEqual(self.s.snapshot(self.now+2*86400)['pending'],len(DECK))
 
 if __name__ == '__main__':
     unittest.main()

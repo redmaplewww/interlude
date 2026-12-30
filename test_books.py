@@ -68,7 +68,9 @@ class Books(unittest.TestCase):
         self.s.rate(c['id'],0,'known',self.now)
         self.assertIsNone(self.s.snapshot(self.now)['next'])
         self.s.choose('tem4',1,1,False)
-        t = self.s.snapshot(self.now)['next']
+        # The same word keeps its global SRS state when the book changes.
+        self.assertIsNone(self.s.snapshot(self.now)['next'])
+        t = self.s.snapshot(self.now + c['intervals'][2])['next']
         self.assertEqual(c['word'],t['word'])
         self.assertNotEqual(c['id'],t['id'])
         with self.assertRaises(ValueError):

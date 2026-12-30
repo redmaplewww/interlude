@@ -11,6 +11,7 @@ venv/
 *.spec
 *.ico
 build/
+.build/
 dist/
 package/
 MANIFEST.sha256

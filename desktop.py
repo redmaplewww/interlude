@@ -3,19 +3,19 @@ from __future__ import annotations
 
 import ctypes
 import html
+import random
 import re
 import sqlite3
 import sys
 import threading
 import time
 import webbrowser
+from datetime import date
 from pathlib import Path
 
-import psutil
 import win32api
 import win32con as wc
 import win32gui as gui
-import win32process
 from PySide6.QtCore import Qt, QTimer, QPoint, QVariantAnimation, QEasingCurve, Signal, QEvent
 from PySide6.QtGui import QIcon, QPainter, QPolygon, QColor
 from PySide6.QtWidgets import (QApplication, QFrame, QGraphicsDropShadowEffect, QHBoxLayout,
@@ -24,31 +24,15 @@ from PySide6.QtWidgets import (QApplication, QFrame, QGraphicsDropShadowEffect, 
 from watchers import LABELS
 from composer import Locator, Target, Probe, Pending, placement, resolve
 from study import answer_correct, cloze_sentence, card_examples
+from game_widget import GamePanel
+from civil_widget import CivilPanel
+from topic_widget import TopicPanel
+from rest_picker import RestPicker
+from training import ACTIVITIES
 
-EXE = {"antigravity.exe": "agy", "zcode.exe": "zcode"}
+from agent_windows import host_windows
+from agent_catalog import NATIVE
 ICON = str(Path(__file__).with_name('mark.svg'))
-
-
-def host_windows():
-    windows = {}
-    def visit(h, _):
-        try:
-            if (not gui.IsWindowVisible(h) or gui.GetClassName(h) != 'Chrome_WidgetWin_1'
-                    or gui.GetWindow(h, wc.GW_OWNER)):
-                return True
-            pid = win32process.GetWindowThreadProcessId(h)[1]
-            proc = psutil.Process(pid)
-            key = EXE.get(proc.name().lower())
-            if key:
-                windows[h] = key, proc.create_time()
-        except (psutil.Error, gui.error, OSError):
-            pass
-        return True
-    try:
-        gui.EnumWindows(visit, None)
-    except gui.error:
-        return {}
-    return windows
 
 
 def motion_allowed():
@@ -118,6 +102,19 @@ QLabel#translation { font-size:16px; font-weight:600; }
 
 MODE_LABELS = dict(normal='看', spell='拼', dictation='听', cloze='填')
 MODE_TITLES = dict(normal='看词', spell='拼写', dictation='听写', cloze='例句填空')
+POPUP_MODE_LABELS = (
+    ('plan', '按计划执行'),
+    ('topic', '领域导学'),
+    ('words', '只背单词'),
+    ('civil', '只刷考公题'),
+    ('games', '自由练习'),
+    ('relax', '只玩放松游戏'),
+)
+UNTOUCHED_GAME_TIMEOUT = 30.0
+UNTOUCHED_CARD_TIMEOUT = 45.0
+UNFOCUSED_GAME_TIMEOUT = 60.0
+IDLE_GAME_TIMEOUT = 180.0
+STALE_TURN_UNTOUCHED_EXTRA = 5.0
 
 
 class Card(QWidget):
@@ -136,7 +133,7 @@ class Card(QWidget):
         self.examples = []
         self.stacked = False
         self.voice_error.connect(self.speech_hint)
-        self.setWindowTitle('顺手背词')
+        self.setWindowTitle('幕间')
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setStyleSheet(CSS)
@@ -144,6 +141,12 @@ class Card(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(14,14,14,17)
         frame = QFrame(self)
+        self.word_panel = frame
+        self.game_panel = None
+        self.civil_panel = None
+        self.topic_panel = None
+        self.topic_card = None
+        self.picker = None
         frame.setObjectName("paper")
         outer.addWidget(frame)
         shadow = QGraphicsDropShadowEffect(self)
@@ -187,8 +190,10 @@ class Card(QWidget):
         self.star.setToolTip('收藏 / 取消收藏')
         self.star.setAccessibleName("收藏单词")
         self.close_btn = button(top,'x','×',controller.dismiss)
+        self.close_btn.setProperty('wordpauseCloseBtn', True)
         self.close_btn.setFixedSize(30,30)
         self.close_btn.setAccessibleName("收起词卡")
+        self.close_btn.setToolTip("收起，本次任务不再弹出")
 
         modes = QHBoxLayout()
         modes.setSpacing(4)
@@ -206,6 +211,8 @@ class Card(QWidget):
             modes.addWidget(b)
             self.mode_buttons[key] = b
         modes.addStretch()
+        self.break_btn=button(modes,'play','玩小游戏',lambda:controller.choose_rest())
+        self.break_btn.setToolTip('切换到放松游戏，完成后计入本次任务的上限')
         ipa = QHBoxLayout()
         stack.addLayout(ipa)
         self.term = label(ipa,'term')
@@ -321,11 +328,104 @@ class Card(QWidget):
         for grade in ('again','hard','known'):
             self.buttons.append(button(layout,grade,'',lambda _, g=grade:self.grade(g)))
         stack.addWidget(self.grades)
+        self._watch_interactions()
+
+    def _watch_interactions(self):
+        """Route child input events to the popup debounce marker once."""
+        for child in self.findChildren(QWidget):
+            if child.property('wordpauseInteractionFilter'):
+                continue
+            child.installEventFilter(self)
+            child.setProperty('wordpauseInteractionFilter', True)
 
     def load(self, card, source, manual):
+        game = 'spec' in card
+        civil = card.get('civil', False)
+        picker = card.get('picker',False)
+        topic = card.get('topic', False)
+        self.topic_card = None
+        self.word_panel.setVisible(not game and not civil and not picker and not topic)
+        if picker:
+            if self.game_panel:
+                self.game_panel.hide()
+                self.game_panel.entry = None
+            if self.civil_panel:
+                self.civil_panel.hide()
+                self.civil_panel.entry = None
+            if self.topic_panel:
+                self.topic_panel.hide()
+                self.topic_panel.entry = None
+            if self.picker is None:
+                self.picker=RestPicker(self.ctrl)
+                self.layout().addWidget(self.picker)
+                self._watch_interactions()
+            self.picker.show()
+            self.layout().activate()
+            self.adjustSize()
+            return
+        if self.picker:
+            self.picker.hide()
+        if civil:
+            if self.game_panel is not None:
+                self.game_panel.hide()
+                self.game_panel.entry = None
+            if self.topic_panel is not None:
+                self.topic_panel.hide()
+                self.topic_panel.entry = None
+            if self.civil_panel is None:
+                self.civil_panel = CivilPanel(self.ctrl)
+                self.layout().addWidget(self.civil_panel)
+                self._watch_interactions()
+            self.civil_panel.bind(card)
+            self.civil_panel.show()
+            self.civil_panel.layout().invalidate()
+            self.civil_panel.layout().activate()
+            self.layout().invalidate()
+            self.layout().activate()
+            self.adjustSize()
+            return
+        if self.civil_panel is not None:
+            self.civil_panel.hide()
+            self.civil_panel.entry = None
+        if game:
+            if self.topic_panel is not None:
+                self.topic_panel.hide()
+                self.topic_panel.entry = None
+            if self.game_panel is None:
+                self.game_panel = GamePanel(self.ctrl)
+                self.layout().addWidget(self.game_panel)
+                self._watch_interactions()
+            self.game_panel.bind(card)
+            self.game_panel.show()
+            self.game_panel.layout().invalidate()
+            self.game_panel.layout().activate()
+            self.layout().invalidate()
+            self.layout().activate()
+            self.adjustSize()
+            return
+        if self.game_panel is not None:
+            self.game_panel.hide()
+            self.game_panel.entry = None
+        if topic:
+            if self.topic_panel is None:
+                self.topic_panel = TopicPanel(self.ctrl)
+                self.layout().addWidget(self.topic_panel)
+                self._watch_interactions()
+            self.topic_card = card
+            self.topic_panel.bind(card)
+            self.topic_panel.show()
+            self.topic_panel.layout().invalidate()
+            self.topic_panel.layout().activate()
+            self.layout().invalidate()
+            self.layout().activate()
+            self.adjustSize()
+            return
+        if self.topic_panel is not None:
+            self.topic_panel.hide()
+            self.topic_panel.entry = None
         self.card = card
         self.byline.setText(LABELS[source] + ('  ·  随手背' if manual else ' 正在工作') +
-                            '   /   '+card['book']+('  ·  复习' if card['version'] else '  ·  新词'))
+                            '   /   '+card['book']+('  ·  复习' if card['version'] or card.get('memory') else '  ·  新词'))
         ja = card['lang']=='ja'
         family = 'Yu Gothic UI' if ja else 'Georgia'
         self.play.setText('听发音')
@@ -408,7 +508,9 @@ class Card(QWidget):
         self.gloss.setText(card['gloss'])
         self.reveal.setText('查看释义')
         for btn,name,secs in zip(self.buttons,['再看','模糊','记住了'],card['intervals']):
-            btn.setText(name + '\n' + (f'{secs//86400} 天后' if secs>=86400 else '10 分钟后'))
+            interval = f'{secs//86400} 天后' if secs>=86400 else f'{max(1, round(secs/60))} 分钟后'
+            btn.setText(name + '\n' + interval)
+            btn.setToolTip(f'FSRS · 选「{name}」后，{interval}复习')
         try:
             preferred = self.ctrl.app.study.study_mode
         except AttributeError:
@@ -592,7 +694,7 @@ class Card(QWidget):
             self.adjustSize()
             return
         self.ctrl.app.log(self.ctrl.source, '已标熟 · ' + self.card['word'])
-        self.ctrl.dismiss()
+        self.ctrl.word_completed()
 
     def check_answer(self):
         if not hasattr(self, 'card') or self.mode == 'normal' or not self.isVisible():
@@ -677,6 +779,12 @@ class Card(QWidget):
         self._apply_noactivate(True)
 
     def eventFilter(self, obj, event):
+        if event.type() in (QEvent.MouseButtonPress, QEvent.KeyPress, QEvent.FocusIn):
+            # Child widgets, including the game board, do not bubble every
+            # input event to Card.event(). Mark them here so active interaction
+            # gets the same close debounce as the dedicated word handlers.
+            if obj is not getattr(self, 'close_btn', None) and not bool(obj.property('wordpauseCloseBtn')):
+                self.ctrl.touch()
         if obj is getattr(self, 'answer', None) and event.type() in (
                 QEvent.MouseButtonPress, QEvent.FocusIn):
             if self.mode != 'normal' and self.isVisible():
@@ -706,6 +814,7 @@ class Card(QWidget):
         painter.end()
 
     def pronounce(self):
+        if not self.word_panel.isVisible():return
         self.ctrl.touch()
         lang = self.card['lang']
         text = (self.card['ipa'] or self.card['word']).strip('〜～') if lang == 'ja' else self.card['word']
@@ -724,7 +833,7 @@ class Card(QWidget):
         say(word, lang, self.voice_error)
 
     def speech_hint(self, lang, message):
-        if self.isVisible() and self.card['lang']==lang:
+        if self.word_panel.isVisible() and self.card['lang']==lang:
             self.play.setText(message)
             self.adjustSize()
             self.ctrl.position()
@@ -747,7 +856,7 @@ class Card(QWidget):
             self.translation.setText(str(exc) if isinstance(exc,ValueError) else '写入失败，请检查磁盘空间')
             return
         self.ctrl.app.log(self.ctrl.source,'已评分 · '+self.card['word'])
-        self.ctrl.dismiss()
+        self.ctrl.word_completed()
 
 
 class Desktop:
@@ -755,6 +864,7 @@ class Desktop:
         self.app = app
         self.locator = Locator()
         self.pending = {}
+        self.accepted_turns = set()
         self.target = self.anchor = None
         self.owner = self.source = None
         self.manual = False
@@ -773,18 +883,76 @@ class Desktop:
         self.timer.timeout.connect(self.tick)
         self.timer.start()
         self.tray = QSystemTrayIcon(QIcon(ICON))
-        self.tray.setToolTip("顺手背词 · 打开学习页")
+        self.tray.setToolTip("幕间 · 打开学习页")
         self.menu = QMenu()
-        self.menu.addAction("打开顺手背词",self.open_page)
-        self.toggle = self.menu.addAction("自动弹词")
+        self.menu.addAction("打开幕间",self.open_page)
+        self.menu.addAction("脑力训练",lambda:webbrowser.open(app.url+'/#games'))
+        self.menu.addAction("考公刷题",lambda:webbrowser.open(app.url+'/#civil'))
+        self.menu.addAction("领域导学",lambda:webbrowser.open(app.url+'/#topics'))
+        self.menu.addAction("玩小游戏",lambda:webbrowser.open(app.url+'/#games/rest'))
+        self.toggle = self.menu.addAction("自动弹窗")
         self.toggle.setCheckable(True)
         self.toggle.triggered.connect(lambda enabled:app.apply('/settings',{'auto':enabled}))
-        self.menu.aboutToShow.connect(lambda:self.toggle.setChecked(app.study.settings['auto']))
+        self.mode_menu = QMenu("弹窗模式", self.menu)
+        self.mode_actions = {}
+        for mode_key, mode_label in POPUP_MODE_LABELS:
+            action = self.mode_menu.addAction(mode_label)
+            action.setCheckable(True)
+            action.triggered.connect(
+                lambda checked=False, m=mode_key: self.apply_popup_mode(m))
+            self.mode_actions[mode_key] = action
+        self.menu.addMenu(self.mode_menu)
+        self.menu.aboutToShow.connect(self._sync_tray_menu)
         self.menu.addSeparator()
-        self.menu.addAction("退出顺手背词",QApplication.quit)
+        self.menu.addAction("退出幕间",QApplication.quit)
         self.tray.setContextMenu(self.menu)
         self.tray.activated.connect(self.tray_click)
         self.tray.show()
+        self._sync_tray_menu()
+
+    @staticmethod
+    def _release_entry(entry):
+        if not entry:
+            return
+        for card in (entry.card, entry.paused, entry.rest_card):
+            if isinstance(card, dict):
+                card.pop('run', None)
+
+    def _flush_card_paint(self):
+        if not self.card.isVisible():
+            return
+
+        def flush():
+            if not self.card.isVisible():
+                return
+            self.card.update()
+            if self.card.word_panel.isVisible():
+                self.card.word_panel.update()
+            for name in ('game_panel', 'civil_panel', 'topic_panel', 'picker'):
+                panel = getattr(self.card, name, None)
+                if panel is None or not panel.isVisible():
+                    continue
+                panel.update()
+                if name == 'game_panel':
+                    if panel.board.isVisible():
+                        panel.board.update()
+                    if panel.receipt.isVisible():
+                        panel.receipt.update()
+
+        flush()
+        self.card.repaint()
+        QTimer.singleShot(0, flush)
+
+    def _sync_tray_menu(self):
+        self.toggle.setChecked(bool(self.app.study.settings['auto']))
+        mode = self.app.training.config.get('mode')
+        for key, action in self.mode_actions.items():
+            action.setChecked(key == mode)
+
+    def apply_popup_mode(self, mode_key):
+        config = dict(self.app.training.config, mode=mode_key)
+        self.app.apply('/game-config', config)
+        self._sync_tray_menu()
 
     def tray_click(self, reason):
         if reason == QSystemTrayIcon.Trigger:
@@ -799,25 +967,245 @@ class Desktop:
         try:
             self.progress = value
             if not self.position():
-                self.dismiss()
+                # UIA bounds can move for one frame while the host reflows.
+                # Keep the already visible card in place instead of turning
+                # that transient geometry miss into a dismiss/reopen loop.
+                self.animation.stop()
+                self.progress = 1.
+                self.card.setWindowOpacity(1.)
                 return
             self.card.setWindowOpacity(value)
         except (gui.error,win32api.error,OSError):
-            self.dismiss()
+            # A moving/reparenting window can throw for one animation frame.
+            # Keep the pending session and retry on the next timer tick.
+            self.suspend()
 
     def touch(self):
         if self.target in self.pending:
-            self.pending[self.target].touched = True
+            entry = self.pending[self.target]
+            entry.touched = True
+            now = time.monotonic()
+            entry.last_activity_at = now
+            # Keep the card alive briefly after every interaction. The
+            # explicit close button still dismisses immediately.
+            entry.interacting_until = max(entry.interacting_until, now + 5.)
 
     def dismiss(self):
-        # Explicitly graded or closed. Never revive this turn.
+        # The close button silences this submission, including delayed follow-ups.
+        owner = self.owner
+        if self.target in self.pending:
+            self._release_entry(self.pending[self.target])
         self.pending.pop(self.target,None)
+        if owner is not None:
+            for old, item in list(self.pending.items()):
+                if old.window == owner and item.card and 'result' in item.card and not item.due:
+                    self._release_entry(item)
+                    self.pending.pop(old, None)
         self.suspend()
+
+    def replace_visible(self,entry,card):
+        if self.card.topic_panel is not None:
+            self.card.topic_panel.cancel_countdown()
+        self.animation.stop()
+        self.progress = 1.
+        self.card.setWindowOpacity(1.)
+        self.geometry = None
+        entry.card=card
+        entry.topic_state=None
+        entry.touched=False
+        entry.validated=None
+        now = time.monotonic()
+        entry.shown_at = now
+        entry.last_activity_at = now
+        self.card.restore_noactivate()
+        self.card.load(card,self.source,self.manual)
+        if not self.position():
+            self.suspend()
+            return False
+        self._flush_card_paint()
+        with self.app.cond:
+            self.app.popup_game=card.get('spec',{}).get('game')
+            self.app.popup_civil=bool(card.get('civil'))
+            self.app.popup_topic=bool(card.get('topic'))
+            self.app.notify()
+        return True
+
+    def choose_rest(self):
+        entry=self.pending.get(self.target)
+        if (not entry or not entry.card or not self.owner or entry.paused or entry.due
+                or 'result' in entry.card or entry.card.get('picker') or entry.card.get('civil')
+                or ('run' in entry.card and entry.card['spec'].get('relax'))):
+            return
+        entry.paused=entry.card
+        if 'spec' not in entry.card:
+            c=self.card
+            entry.word_state=dict(mode=c.mode,checked=c.checked,revealed=c.revealed,
+                                  answer=c.answer.text(),index=c.example_index,
+                                  verdict=c.verdict.text(),style=c.verdict.styleSheet())
+        if entry.rest_card:
+            rest,entry.rest_card=entry.rest_card,None
+            self.replace_visible(entry,rest)
+            return
+        self.replace_visible(entry,dict(picker=True,id=entry.paused['id']))
+
+    def start_rest(self,game):
+        entry=self.pending.get(self.target)
+        if not entry or not entry.paused or not entry.card or not entry.card.get('picker') or entry.due:return
+        if game=='random':
+            game=random.choice(self.app.training.config['rest'])
+        card=self.game_card(self.app.training.start(game,self.source))
+        card['freeplay']=True
+        if self.replace_visible(entry,card):
+            self.card.game_panel.begin()
+
+    def return_from_rest(self):
+        entry=self.pending.get(self.target)
+        if not entry or not entry.paused or not entry.card or 'result' in entry.card:return
+        original=entry.paused
+        word='spec' not in original
+        if word:
+            t=self.app.training
+            with t.lock:
+                blocked=(self.target.event and t.config['mode']!='words'
+                         and (t.config['mode']!='plan' or t.after(True)!='word'))
+                if blocked or not self.app.study.still_valid(original):
+                    self.dismiss()
+                    return
+        if entry.card.get('freeplay'):
+            entry.rest_card=entry.card
+        entry.paused=None
+        if self.replace_visible(entry,original) and word:
+            self.restore_word_state(entry)
+
+    def restore_word_state(self,entry):
+        if entry.word_state:
+            c,state=self.card,entry.word_state
+            c.answer.setText(state['answer'])
+            c.verdict.setText(state['verdict'])
+            c.verdict.setStyleSheet(state['style'])
+            c.checked,c.revealed=state['checked'],state['revealed']
+            c.example_index=max(0,min(state['index'],len(c.examples)-1))
+            c.set_mode(state['mode'],reset=False)
+            entry.word_state=None
+
+    def schedule_more(self):
+        entry=self.pending.get(self.target)
+        training=self.app.training
+        if not entry or not self.target.event or not training.more(entry.shown):
+            return False
+        reserved = {p.card['id'] for p in self.pending.values() if p.card}
+        reserved.update(p.paused['id'] for p in self.pending.values() if p.paused)
+        # Collect each module summary under its own lock, never nested.
+        with self.app.civil.lock:
+            civil_summary = self.app.civil.quick_summary()
+        with self.app.topics.lock:
+            topic_summary = self.app.topics.quick_summary(reserved=reserved)
+        has_civil = bool(civil_summary.get('hasAvailable'))
+        has_topic = bool(topic_summary.get('hasAvailable'))
+        word_goal_met = training.goal_status()['goalMet']
+        with training.lock:
+            mode = training.config['mode']
+            if mode=='civil' and not has_civil:
+                return False
+            if mode=='topic' and not has_topic:
+                return False
+            if (mode=='plan' and training.after(
+                    bool(self.app.study.next_card()), has_topic=has_topic, has_civil=has_civil,
+                    word_goal_met=word_goal_met,
+                    civil_goal_met=bool(civil_summary.get('goalMet')),
+                    topic_goal_met=bool(topic_summary.get('goalMet')))=='end'):
+                return False
+        entry.touched=False
+        entry.due=time.monotonic()+training.config['gapSeconds']
+        return True
+
+    def word_completed(self):
+        if self.schedule_more():
+            entry=self.pending[self.target]
+            entry.card=None
+            entry.first_shown=False
+            self.suspend()
+        else:
+            self.dismiss()
+
+    def civil_completed(self):
+        if self.schedule_more():
+            entry=self.pending.get(self.target)
+            if entry:
+                entry.card=None
+                entry.first_shown=False
+            self.suspend()
+        else:
+            self.dismiss()
+
+    def topic_completed(self):
+        if self.schedule_more():
+            entry=self.pending.get(self.target)
+            if entry:
+                entry.card=None
+                entry.topic_state=None
+                entry.first_shown=False
+            self.suspend()
+        else:
+            self.dismiss()
+
+    def skip_delay(self):
+        entry=self.pending.get(self.target)
+        if entry and entry.due and self.app.training.more(entry.shown):
+            # Only refresh() may dispatch, after a live turn and composer check.
+            entry.due=time.monotonic()
+        else:
+            self.dismiss()
 
     def suspend(self):
         entry = self.pending.get(self.target)
-        if entry and not entry.keep:
-            self.pending.pop(self.target,None)
+        finished_card = bool(entry and entry.card and 'result' in entry.card and not entry.due)
+        keep_pending = bool(entry and entry.keep and not finished_card)
+        if not keep_pending:
+            self._release_entry(entry)
+            if entry:
+                self.pending.pop(self.target,None)
+        elif (entry and entry.card and 'spec' not in entry.card
+              and not entry.card.get('picker') and not entry.card.get('civil')
+              and not entry.card.get('topic')
+              and self.card.word_panel.isVisible()
+              and getattr(self.card, 'card', None) is entry.card):
+            c = self.card
+            entry.word_state = dict(mode=c.mode, checked=c.checked, revealed=c.revealed,
+                                    answer=c.answer.text(), index=c.example_index,
+                                    verdict=c.verdict.text(), style=c.verdict.styleSheet())
+        elif (entry and entry.card and entry.card.get('topic')
+              and self.card.topic_panel is not None
+              and self.card.topic_panel.entry is entry.card):
+            entry.topic_state = self.card.topic_panel.export_state()
+        if entry:
+            entry.mismatch_since = 0.
+        game_panel = self.card.game_panel
+        if game_panel is not None:
+            game_panel._stop_auto_close()
+            game_panel.timer.stop()
+            game_panel.tap_watchdog.stop()
+        civil_panel = self.card.civil_panel
+        if civil_panel is not None:
+            civil_panel._stop_auto_close()
+            civil_panel._stop_clock()
+        topic_panel = self.card.topic_panel
+        if topic_panel is not None:
+            topic_panel.cancel_countdown()
+        if not keep_pending:
+            if game_panel is not None:
+                game_panel.reset()
+            if civil_panel is not None:
+                civil_panel._stop_auto_close()
+                civil_panel._stop_clock()
+                civil_panel.entry = None
+                civil_panel.hide()
+            if topic_panel is not None:
+                topic_panel.cancel_countdown()
+                topic_panel.entry = None
+                topic_panel.hide()
+            if self.card.picker is not None:
+                self.card.picker.hide()
         self.animation.stop()
         self.progress = 1.
         self.target = self.anchor = None
@@ -835,6 +1223,9 @@ class Desktop:
         self.owner = self.source = self.geometry = None
         with self.app.cond:
             self.app.popup = None
+            self.app.popup_game = None
+            self.app.popup_civil = False
+            self.app.popup_topic = False
             self.app.notify()
 
     def position(self):
@@ -845,6 +1236,9 @@ class Desktop:
         screen = win32api.GetMonitorInfo(win32api.MonitorFromWindow(self.owner,2))['Work']
         l,t,r,b = max(left,screen[0]),max(top,screen[1]),min(left+w,screen[2]),min(top+h,screen[3])
         dpi = self.card.devicePixelRatioF()
+        if self.card.game_panel and not self.card.game_panel.isHidden():
+            room = max(self.anchor[1]-t, b-self.anchor[3]-round(2*dpi))
+            self.card.game_panel.fit_board(room/dpi)
         width, height = round(self.card.width()*dpi),round(self.card.height()*dpi)
         if r-l < width or b-t < height:
             return False
@@ -885,23 +1279,73 @@ class Desktop:
             gui.SetWindowLong(self.hwnd,wc.GWL_HWNDPARENT,owner)
         if motion:
             self.animation.start()
+        entry=self.pending.get(self.target)
+        if (entry and 'spec' not in card and not card.get('picker') and not card.get('civil')
+                and not card.get('topic') and entry.word_state):
+            self.restore_word_state(entry)
+        if entry and card.get('topic') and getattr(entry, 'topic_state', None) and self.card.topic_panel is not None:
+            self.card.topic_panel.restore_state(entry.topic_state)
+            entry.topic_state = None
+        if entry and not manual and not entry.first_shown:
+            entry.shown+=1
+            entry.first_shown=True
+        if entry:
+            now = time.monotonic()
+            if not entry.shown_at:
+                entry.shown_at = now
+                entry.last_activity_at = max(entry.last_activity_at, now)
         with self.app.cond:
             if manual:
                 self.app.request = None
+                self.app.request_game = None
+                self.app.request_civil = False
+                self.app.request_topic = False
+                self.app.request_topic_card = None
             self.app.popup = source
-            self.app.log(source,'已恢复当前会话的词卡' if resumed else
-                         '新一轮对话 · 已在输入框旁弹词' if not manual else '已在输入框旁打开随手背')
+            if card.get('picker'):
+                self.app.popup_game=None
+                self.app.popup_civil=False
+                self.app.popup_topic=False
+                self.app.notify()
+            elif card.get('civil'):
+                self.app.popup_game = None
+                self.app.popup_civil = True
+                self.app.popup_topic = False
+                self.app.log(source, '已恢复考公刷题' if resumed else '已在输入框旁打开 · 考公刷题')
+            elif card.get('topic'):
+                self.app.popup_game = None
+                self.app.popup_civil = False
+                self.app.popup_topic = True
+                item = card.get('item') or {}
+                label = (item.get('title') or '领域导学')
+                self.app.log(source, ('已恢复领域导学 · ' if resumed else '已在输入框旁打开 · ') + label)
+            elif 'spec' in card:
+                self.app.popup_game = card['spec']['game']
+                self.app.popup_civil = False
+                self.app.popup_topic = False
+                self.app.log(source, ('已恢复游戏 · ' if resumed else '已在输入框旁打开 · ')+ACTIVITIES[self.app.popup_game]['name'])
+            else:
+                self.app.popup_civil = False
+                self.app.popup_topic = False
+                self.app.log(source,'已恢复当前会话的词卡' if resumed else
+                             '新一轮对话 · 已在输入框旁弹词' if not manual else '已在输入框旁打开随手背')
+        self._flush_card_paint()
 
     def tick(self):
         try:
             self.refresh()
         except (gui.error,win32api.error,OSError):
-            self.dismiss()
+            # UIA and Win32 can briefly fail while an Agent reflows or changes
+            # tabs.  Treat that as a transient observation failure, not as a
+            # user dismissal.  Untouched event cards remain pending in
+            # suspend() and can be shown again when the owner is readable.
+            self.suspend()
 
     def refresh(self):
         if not gui.IsWindow(self.hwnd):
             self.dismiss()
             return
+        self._sync_tray_menu()
         fg = gui.GetForegroundWindow()
         if fg == self.hwnd:
             fg = self.owner
@@ -913,8 +1357,16 @@ class Desktop:
                 self.app.foreground = source
                 self.app.notify()
             turns = self.app.turns.copy()
+            views = self.app.surfaces.copy()
+            bindings = self.app.captions.copy()
+            source_states = {key: info.get('state') for key, info in self.app.sources.items()}
             unavailable = {s for s,info in self.app.sources.items() if info['state']=='unavailable'}
             manual = bool(source and self.app.request == source and now < self.app.request_until)
+            requested_game = self.app.request_game if manual else None
+            requested_civil = self.app.request_civil if manual else False
+            requested_topic = bool(manual and self.app.request_topic)
+            requested_topic_card = self.app.request_topic_card if requested_topic else None
+            requested_free = self.app.request_free
             offer, self.app.offer = self.app.offer, None
         prefs = self.app.study.settings
 
@@ -924,29 +1376,109 @@ class Desktop:
         # Reap completed turns even when their original window is in the background.
         for job,entry in list(self.pending.items()):
             if job.event:
-                finished = job.source not in unavailable and job.event.key not in turns.get(job.source,())
-                expired = finished or not enabled(job.source) or windows.get(job.window)!=job.source
+                present = job.event.key in turns.get(job.source,())
+                source_state = source_states.get(job.source)
+                if present or source_state == 'working':
+                    entry.working_seen = True
+                if present or job.source in unavailable:
+                    entry.missing_since = 0.
+                elif not entry.missing_since:
+                    entry.missing_since = now
+                # A single empty lifecycle snapshot is common while an Agent
+                # commits its result.  Never close while the source still says
+                # working.  Require a stable idle observation before closing
+                # the card so a missed UIA/DB poll cannot interrupt a session.
+                missing_for = now - entry.missing_since if entry.missing_since else 0.
+                lifecycle_grace = job.source in ('agy', 'zcode')
+                grace = (3.0 if lifecycle_grace else 2.0)
+                finished = (job.source not in unavailable and source_state == 'idle'
+                            and not present and missing_for >= grace)
+                stale_untouched = (job.source not in unavailable and not entry.touched
+                                   and not present
+                                   and missing_for >= grace + STALE_TURN_UNTOUCHED_EXTRA)
+                expired = (finished or stale_untouched or not enabled(job.source)
+                           or windows.get(job.window)!=job.source)
             else:
                 expired = job.window!=fg or source!=job.source or (not entry.card and not manual)
-            if entry.card:
-                expired |= not self.app.study.still_valid(entry.card)
+            if entry.due:
+                expired |= not self.app.training.more(entry.shown)
+            elif entry.card:
+                if ('spec' not in entry.card and not entry.card.get('picker')
+                        and not entry.card.get('civil') and not entry.card.get('topic')):
+                    expired |= not self.app.study.still_valid(entry.card)
+                    if job.event and not expired:
+                        # Recheck idle word cards across midnight, plan edits and
+                        # grades in other windows. Manual study is independent.
+                        training=self.app.training
+                        key=(date.today(),id(training.config),self.app.study.revision)
+                        if entry.validated!=key:
+                            with training.lock:
+                                mode=training.config['mode']
+                                expired |= mode!='words' and (mode!='plan' or training.after(True)!='word')
+                            entry.validated=key
             elif now-job.created>4:
                 expired = True
                 self.app.log(job.source,'未确认当前对话的输入框，已跳过')
                 if not job.event:
                     self.app.request = None
+            if entry.card and not expired:
+                card = entry.card
+                shown_at = entry.shown_at
+                idle_from = entry.last_activity_at or shown_at
+                if shown_at:
+                    game_intro = (('spec' in card and 'run' not in card
+                                   and 'result' not in card)
+                                  or bool(card.get('picker')))
+                    running_game = 'spec' in card and 'run' in card
+                    if game_intro:
+                        if not entry.touched and now - shown_at >= UNTOUCHED_GAME_TIMEOUT:
+                            expired = True
+                    elif running_game:
+                        if idle_from and now - idle_from >= IDLE_GAME_TIMEOUT:
+                            expired = True
+                        else:
+                            detached = (fg != job.window
+                                        or windows.get(job.window) != job.source
+                                        or self.target != job
+                                        or not self.card.isVisible())
+                            if (detached and idle_from
+                                    and now - idle_from >= UNFOCUSED_GAME_TIMEOUT):
+                                expired = True
+                    elif 'result' not in card:
+                        if not entry.touched and now - shown_at >= UNTOUCHED_CARD_TIMEOUT:
+                            expired = True
+            if entry.interacting_until > now:
+                expired = False
             if expired:
+                self._release_entry(entry)
                 del self.pending[job]
 
+        # Repeated observations of the same turn must never create a new budget,
+        # including after its last receipt was closed.
+        self.accepted_turns={key for key in self.accepted_turns if key[1] in turns.get(key[0],())}
         if (offer and enabled(source) and fg == offer[0] and offer[1].source == source
+                and (source,offer[1].key) not in self.accepted_turns
                 and offer[1].key in turns.get(source,()) and time.time()-offer[1].at < 10):
             event = offer[1]
-            for old in list(self.pending):
-                if old.source==source and (not old.event or old.event.session==event.session):
+            self.accepted_turns.add((source,event.key))
+            for old, item in list(self.pending.items()):
+                done_card = bool(item.card and 'result' in item.card and not item.due)
+                if (old.source==source and (not old.event or old.event.session==event.session)) or (old.window == fg and done_card):
+                    self._release_entry(item)
                     del self.pending[old]
             job = Target(fg,source,event,now)
-            self.pending[job] = Pending(job)
-        elif manual and not any(j.window==fg and not j.event for j in self.pending):
+            entry = Pending(job)
+            entry.working_seen = (source_states.get(source) == 'working'
+                                  or event.key in turns.get(source, ()))
+            self.pending[job] = entry
+        elif manual:
+            # Clear stale manual or already-finished result cards on this window
+            # so starting a new game/practice never re-enters an old result screen.
+            for old, item in list(self.pending.items()):
+                done_card = bool(item.card and 'result' in item.card and not item.due)
+                if old.window == fg and (not old.event or done_card):
+                    self._release_entry(item)
+                    del self.pending[old]
             job = Target(fg,source,None,now)
             self.pending[job] = Pending(job)
 
@@ -966,46 +1498,207 @@ class Desktop:
             self.locator.select(None)
             return
 
-        probe = self.locator.select(Probe(fg,source,tuple(candidates)))
-        result = self.locator.result
+        if source in NATIVE:
+            probe = self.locator.select(Probe(fg,source,tuple(candidates)))
+            result = self.locator.result
+        else:
+            self.locator.select(None)
+            probe=None
+            titles={j:bindings.get(j.event.key,'') if j.event else '' for j in candidates}
+            result=(probe,views.get(fg),titles,now)
         if not result or result[0] is not probe:
-            if self.target and any(not j.event or not e.last for j,e in candidates.items() if j!=self.target):
+            if self.target and not self.owner:
                 self.suspend()
             return
         _, view, titles, captured = result
-        if now-captured>.65:
+        if now-captured > (2.5 if self.owner else 1.2):
             view = None
         job = resolve(candidates,view,titles)
-        if self.target and self.target!=job:
+        if self.target and self.target in self.pending:
+            active_entry = self.pending[self.target]
+            if job == self.target:
+                active_entry.mismatch_since = 0.
+            elif view is None:
+                # Transient UIA miss or slow Chromium scan: keep the visible
+                # card anchored in place instead of flickering off and back on.
+                active_entry.mismatch_since = 0.
+                return
+            elif job is not None:
+                active_entry.mismatch_since = 0.
+                self.suspend()
+            else:
+                # Non-None view no longer matches this card (tab switch or
+                # transient DOM/caption flicker). Debounce before hiding.
+                if not active_entry.mismatch_since:
+                    active_entry.mismatch_since = now
+                if (now - active_entry.mismatch_since < 1.0
+                        or active_entry.interacting_until > now):
+                    return
+                active_entry.mismatch_since = 0.
+                self.suspend()
+                return
+        elif self.target:
             self.suspend()
         if not job:
             return
         entry = self.pending[job]
+        if entry.due and now>=entry.due:
+            if self.locator.job is not probe or fg!=gui.GetForegroundWindow():
+                return
+            if self.target==job:
+                self.suspend()
+            # A completed break spends this slot. Restore the paused original
+            # only as the next counted card, after all turn checks have passed.
+            paused=entry.paused
+            entry.paused=entry.rest_card=None
+            entry.card=None
+            if paused:
+                t=self.app.training
+                with t.lock:
+                    if 'spec' not in paused:
+                        if self.app.study.still_valid(paused) and (t.config['mode']=='words' or
+                                (t.config['mode']=='plan' and t.after(True)=='word')):
+                            entry.card=paused
+                    else:
+                        task=paused['spec'].get('task')
+                        if (task and t.config['mode']=='plan' and task==t.calendar.current()) or (
+                                not task and t.config['mode']=='games' and paused['spec']['game'] in t.config['pool']):
+                            entry.card=paused
+            if not entry.card:
+                entry.word_state=None
+                entry.topic_state=None
+            entry.first_shown=False
+            entry.validated=None
+        elif entry.due and not entry.card:
+            return
         if self.owner:
             self.anchor = view.box
             entry.last = view
             if not self.position():
-                self.suspend()
+                # Keep an already shown card visible when the composer moves
+                # briefly.  The next refresh will try the new bounds.
+                return
             return
         # Never let an old observation reactivate the previous chat after switching tabs.
         if self.locator.job is not probe or fg != gui.GetForegroundWindow():
             return
         resumed = entry.card is not None
         if not resumed:
+            entry.shown_at = 0.
+            entry.last_activity_at = 0.
             reserved = {p.card['id'] for p in self.pending.values() if p.card}
-            entry.card = self.app.study.snapshot(reserved=reserved)['next']
+            reserved.update(p.paused['id'] for p in self.pending.values() if p.paused)
+            mode = self.app.training.config['mode']
+            civil_summary = topic_summary = None
+            # Collect summaries under each module's lock without nesting them.
+            if mode in ('civil', 'plan'):
+                with self.app.civil.lock:
+                    civil_summary = self.app.civil.quick_summary()
+            if mode in ('topic', 'plan'):
+                with self.app.topics.lock:
+                    topic_summary = self.app.topics.quick_summary(reserved=reserved)
+            civil_available = bool(civil_summary and civil_summary.get('hasAvailable'))
+            topic_available = bool(topic_summary and topic_summary.get('hasAvailable'))
+            word_goal_met = self.app.training.goal_status()['goalMet'] if mode == 'plan' else False
+            civil_goal_met = bool(civil_summary and civil_summary.get('goalMet'))
+            topic_goal_met = bool(topic_summary and topic_summary.get('goalMet'))
+            if not job.event and requested_topic:
+                entry.card = self.topic_card(source, card_id=requested_topic_card, auto_only=False)
+            elif not job.event and requested_civil:
+                entry.card = self.civil_card(source)
+            elif not job.event and requested_game:
+                entry.card = self.game_card(self.app.training.start(requested_game,source,free=requested_free))
+            elif job.event and mode == 'civil':
+                entry.card = self.civil_card(source)
+            elif job.event and mode == 'topic':
+                entry.card = self.topic_card(source, reserved=reserved)
+            else:
+                after_mode = None
+                with self.app.training.lock:
+                    word = self.app.study.next_card(reserved=reserved)
+                    spec = self.app.training.pick(
+                        source, bool(word), has_topic=topic_available, has_civil=civil_available,
+                        word_goal_met=word_goal_met, civil_goal_met=civil_goal_met,
+                        topic_goal_met=topic_goal_met) if job.event else None
+                    if spec is None:
+                        entry.card = word
+                    elif isinstance(spec, dict):
+                        entry.card = self.game_card(spec)
+                    elif job.event and mode == 'plan':
+                        after_mode = self.app.training.after(
+                            bool(word), has_topic=topic_available, has_civil=civil_available,
+                            word_goal_met=word_goal_met, civil_goal_met=civil_goal_met,
+                            topic_goal_met=topic_goal_met)
+                if after_mode == 'civil':
+                    entry.card = self.civil_card(source)
+                elif after_mode == 'topic':
+                    entry.card = self.topic_card(source, reserved=reserved)
             if not entry.card:
+                self._release_entry(entry)
                 self.pending.pop(job,None)
                 if not job.event:
                     self.app.request = None
+                    self.app.request_civil = False
+                    self.app.request_topic = False
+                    self.app.request_topic_card = None
+                elif mode == 'civil':
+                    self.app.log(source,'当前筛选条件下暂无考公题目')
+                elif mode == 'topic':
+                    self.app.log(source,'当前方向今日导学与到期复习已完成')
+                elif mode == 'plan' and not self.app.training.config['wordsAfter']:
+                    if self.app.training.config.get('topicAfter', False):
+                        self.app.log(source,'今日训练已完成，今日导学也已完成')
+                    else:
+                        self.app.log(source,'今日训练已完成，未启用自动背词')
+                else:
+                    self.app.log(source,'当前范围暂无新词或到期复习词')
                 return
+        entry.due=0.
         self.target, self.anchor, entry.last = job, view.box, view
         self.show_card(source,fg,entry.card,job.event is None,resumed)
+
+    def civil_card(self, source, exclude_id=None, standalone_only=True):
+        with self.app.civil.lock:
+            payload = self.app.civil.get_next_question(
+                exclude_id=exclude_id, standalone_only=standalone_only)
+            if not payload.get('question') and standalone_only:
+                # Fall back to material questions when no standalone item is left.
+                payload = self.app.civil.get_next_question(exclude_id=exclude_id)
+        question = payload.get('question')
+        if not question:
+            return None
+        return dict(
+            id='civil:' + question['id'],
+            civil=True,
+            question=question,
+            source=source,
+            started_at=time.monotonic(),
+        )
+
+    def topic_card(self, source, card_id=None, exclude_id=None, exclude_ids=None,
+                   reserved=None, auto_only=True):
+        with self.app.topics.lock:
+            payload = self.app.topics.get_next_card(
+                card_id=card_id, exclude_id=exclude_id, exclude_ids=exclude_ids,
+                reserved=reserved, auto_only=auto_only)
+        card = payload.get('card')
+        if not card:
+            return None
+        return dict(
+            id='topic:' + card['id'],
+            topic=True,
+            item=card,
+            source=source,
+        )
+
+    @staticmethod
+    def game_card(spec):
+        return dict(id=spec['token'],spec=spec)
 
 
 def run(app, open_page=False):
     qt = QApplication(sys.argv[:1])
-    qt.setApplicationName('顺手背词')
+    qt.setApplicationName('幕间')
     qt.setQuitOnLastWindowClosed(False)
     desktop = Desktop(app)
     if open_page:

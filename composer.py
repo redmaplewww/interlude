@@ -158,11 +158,18 @@ class Reader:
             if box[2]-box[0]>=190 and box[3]-box[1]>=26:
                 areas[box] = node
         if len(areas)>1:
+            matched={}
             focus=ui.GetFocusedElement()
-            if not focus:
-                return False
-            l,t,r,b=self.rect(focus)
-            areas={k:v for k,v in areas.items() if k[0] <= (l+r)/2 <= k[2] and k[1] <= (t+b)/2 <= k[3]}
+            if focus:
+                l,t,r,b=self.rect(focus)
+                matched={k:v for k,v in areas.items() if k[0] <= (l+r)/2 <= k[2] and k[1] <= (t+b)/2 <= k[3]}
+            if len(matched)!=1 and self.body is not None:
+                try:
+                    prev_id=tuple(self.body.GetRuntimeId())
+                    matched={k:v for k,v in areas.items() if tuple(v.GetRuntimeId())==prev_id}
+                except (OSError,comtypes.COMError,AttributeError,ValueError):
+                    matched={}
+            areas=matched
         if len(areas)!=1:
             return False
         box,self.body = next(iter(areas.items()))
@@ -172,7 +179,7 @@ class Reader:
         return True
 
     def read(self, target):
-        if not self.body or time.monotonic()-self.last>1.6:
+        if not self.body or time.monotonic()-self.last>4.0:
             if not self.find(target):
                 self.body=None
                 return None
@@ -208,6 +215,26 @@ class Pending:
     card: dict | None = None
     last: Surface | None = None
     touched: bool = False
+    paused: dict | None = None
+    rest_card: dict | None = None
+    word_state: dict | None = None
+    shown: int = 0
+    due: float = 0.
+    first_shown: bool = False
+    validated: tuple | None = None
+    # Agent lifecycle readers can miss one poll while a response is being
+    # committed.  Keep the card alive until the missing state is confirmed.
+    missing_since: float = 0.
+    working_seen: bool = False
+    # Short interaction debounce. Every click or key press extends this small
+    # window so a lifecycle poll cannot close the card mid-interaction.
+    interacting_until: float = 0.
+    # Debounce clock for non-None caption mismatches (e.g. momentary DOM/title
+    # updates) before hiding an already-visible card.
+    mismatch_since: float = 0.
+    # First-show monotonic clock (not reset on resume) and last user activity.
+    shown_at: float = 0.
+    last_activity_at: float = 0.
 
     def match(self, view, expected):
         if not self.job.event:
@@ -233,7 +260,7 @@ class Pending:
 
     @property
     def keep(self):
-        return self.card is not None and self.job.event is not None and not self.touched
+        return self.job.event is not None and (bool(self.due) or self.card is not None)
 
 
 def resolve(pending, view, titles):

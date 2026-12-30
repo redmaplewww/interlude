@@ -3,35 +3,53 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>今日学习 · 顺手背词</title>
+  <title>今日学习 · 幕间</title>
   <link rel="icon" type="image/svg+xml" href="/mark.svg">
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/games.css">
+  <link rel="stylesheet" href="/plans.css">
+  <link rel="stylesheet" href="/growth.css">
+  <link rel="stylesheet" href="/civil.css">
+  <link rel="stylesheet" href="/topics.css">
+  <script src="/relax.js" defer></script>
+  <script src="/plans.js" defer></script>
+  <script src="/round.js" defer></script>
   <script src="/app.js" defer></script>
+  <script src="/growth.js" defer></script>
+  <script src="/games.js" defer></script>
+  <script src="/civil.js" defer></script>
+  <script src="/topics.js" defer></script>
 </head>
 <body>
   <header>
     <div class="bar wrap">
-      <a class="brand" href="#today"><img src="/mark.svg" width="34" height="34" alt="">顺手背词</a>
+      <a class="brand" href="#today"><img src="/mark.svg" width="34" height="34" alt="">幕间</a>
       <nav aria-label="主导航">
-        <a href="#today" data-icon="book">今日学习</a>
-        <a href="#books" data-icon="books">单词书</a>
-        <a href="#create" data-icon="music">音乐拾词</a>
-        <a href="#review" data-icon="rotate">复习计划</a>
-        <a href="#mistakes" data-icon="bookmark">错题本</a>
-        <a href="#settings" data-icon="sliders">弹窗设置</a>
+        <a href="#today" data-module="vocab" data-icon="book">背单词</a>
+        <a href="#games" data-module="games" data-icon="games">脑力训练</a>
+        <a href="#civil" data-module="civil" data-icon="civil">考公刷题</a>
+        <a href="#topics" data-module="topics" data-icon="topic">领域导学</a>
+        <a href="#settings" data-module="settings" data-icon="sliders">弹窗设置</a>
       </nav>
       <span id="health" role="status">正在连接</span>
     </div>
   </header>
   <main class="wrap">
-    <div id="offline" role="alert" hidden>本地桥接已断开。双击「顺手背词.exe」后本页会自动重连。</div>
+    <div id="offline" role="alert" hidden>本地桥接已断开。双击「幕间.exe」后本页会自动重连。</div>
     <div class="heading">
       <div>
         <div id="date"></div>
         <h1 id="title">今日学习</h1>
       </div>
-      <label class="toggle" id="globalToggle">自动弹词<input type="checkbox" data-pref="auto" disabled><i></i></label>
+      <label class="toggle" id="globalToggle">自动弹窗<input type="checkbox" data-pref="auto" disabled><i></i></label>
     </div>
+    <nav id="vocabSubnav" class="subnav" aria-label="背单词子功能" hidden>
+      <a href="#today">今日学习</a>
+      <a href="#books">单词书</a>
+      <a href="#create">音乐拾词</a>
+      <a href="#review">复习计划</a>
+      <a href="#mistakes">错题本</a>
+    </nav>
 
     <section id="today" class="page" hidden>
       <div>
@@ -49,12 +67,12 @@
                 <span class="counter" id="number"></span>
               </div>
             </div>
-            <div class="mode-switch" id="modeSwitch" role="group" aria-label="练习模式">
+            <div class="study-switch"><div class="mode-switch" id="modeSwitch" role="group" aria-label="练习模式">
               <button type="button" data-mode="normal" aria-pressed="true">看词</button>
               <button type="button" data-mode="spell" aria-pressed="false">拼写</button>
               <button type="button" data-mode="dictation" aria-pressed="false">听写</button>
               <button type="button" data-mode="cloze" aria-pressed="false">填空</button>
-            </div>
+            </div><a class="ga-link study-rest" href="#games/rest">玩小游戏 ↗</a></div>
             <div class="term">
               <h2 id="word"></h2>
               <div class="audio">
@@ -113,6 +131,7 @@
             <p id="nextTime"></p>
             <div class="empty-actions">
               <a href="#review" class="action-link">查看复习计划</a>
+              <a href="#games/rest" class="action-link secondary-link">玩小游戏</a>
               <a href="#books" class="action-link secondary-link">换书或调整范围</a>
             </div>
           </div>
@@ -132,25 +151,34 @@
         <article class="summary">
           <div class="cap"><h2>学习进度</h2><span id="streak"></span></div>
           <div class="goal-row" id="goalRow">
-            <svg id="goalRing" class="goal-ring" width="46" height="46" viewBox="0 0 46 46" role="img" aria-label="今日目标进度">
+            <svg id="goalRing" class="goal-ring" width="52" height="52" viewBox="0 0 46 46" role="img" aria-label="今日目标进度">
               <circle class="goal-track" cx="23" cy="23" r="18"></circle>
               <circle id="goalProgress" class="goal-value" cx="23" cy="23" r="18"></circle>
             </svg>
-            <div class="goal-copy"><b id="dailyGoalText">0 / 20</b><small>每日目标</small></div>
+            <div class="goal-copy"><b id="dailyGoalText">0 / 20</b><small>今日已学 <span id="learned">0</span> / 每日目标</small></div>
           </div>
           <div class="numbers">
-            <div><b id="learned"></b>今日已学</div>
-            <a href="#review"><b id="due"></b>到期复习</a>
-            <a href="#mistakes"><b id="wrong"></b>待巩固</a>
+            <a href="#review" class="stat-due"><b id="due">0</b>到期复习</a>
+            <a href="#mistakes" class="stat-wrong"><b id="wrong">0</b>待巩固</a>
           </div>
           <div class="cap deck"><a id="deckTitle" href="#books"></a><span id="progressText"></span></div>
           <progress id="progress" value="0" max="60" aria-label="词库学习进度"></progress>
           <div class="cap subdeck"><span id="deckRange"></span><a href="#books" class="link" id="switchDeckLink">换书 / 范围 →</a></div>
         </article>
+        <article class="vocab-summary" aria-live="polite">
+          <div class="cap"><h2>全局词汇</h2><a href="#review" class="link">复习计划 →</a></div>
+          <div class="vocab-total"><b id="vocabEstimate">0</b><span>估算词汇量</span></div>
+          <div class="vocab-stats">
+            <span><b id="vocabLearned">0</b>已学</span>
+            <span><b id="vocabMastered">0</b>已掌握</span>
+            <span><b id="vocabReview">0</b>待复习</span>
+          </div>
+          <p id="vocabNote"></p>
+        </article>
         <article class="agents">
-          <div class="cap"><h2>Agent 窗口</h2><a href="#settings" class="link">设置</a></div>
+          <div class="cap"><h2>Agent 窗口</h2><a href="#settings" class="link">设置 →</a></div>
           <div id="sourceList"></div>
-          <p id="rule"></p>
+          <p id="rule" hidden></p>
         </article>
       </aside>
     </section>
@@ -192,6 +220,12 @@
                 <button type="button" data-order="normal">顺序</button>
                 <button type="button" data-order="random">乱序</button>
               </div>
+            </div>
+            <div class="skip-grid library-skip">
+              <label for="librarySkip"><span id="librarySkipLabel">英语跳过</span>
+                <select id="librarySkip" aria-describedby="librarySkipHelp"></select>
+              </label>
+              <p id="librarySkipHelp">改动立即用于所有同语言词书。范围按原书序号选取。</p>
             </div>
             <div id="rangeText" role="status"></div>
             <button type="submit" class="primary" id="saveBook">保存并开始学习</button>
@@ -255,7 +289,7 @@
                 <button type="button" class="chip-btn" data-playlist-export="md">Markdown</button>
               </div>
               <div class="skip-panel">
-                <h3>难度过滤</h3>
+                <h3>难度过滤 · 所有词书</h3>
                 <div class="skip-grid">
                   <label id="skipJaWrap" for="skipJa" hidden>
                     <span>日语跳过</span>
@@ -273,11 +307,11 @@
                       <option value="0">不跳过</option>
                       <option value="1">基础（CET-4）</option>
                       <option value="2">中级及以下（CET-6 / 考研）</option>
-                      <option value="3">进阶及以下（仅保留高阶）</option>
+                      <option value="3">进阶及以下（含专四）</option>
                     </select>
                   </label>
                 </div>
-                <p id="skipHint" class="skip-hint"></p>
+                <p id="skipHint" class="skip-hint" role="status"></p>
                 <div id="tagSummary" class="tag-summary" hidden></div>
               </div>
               <div class="playlist-tools">
@@ -302,8 +336,8 @@
     <section id="create" class="page" hidden>
         <div class="create-grid">
           <article>
-            <h2>从网易云歌单制作</h2>
-            <p class="lead">粘贴歌单链接，自动读取歌曲和歌词并提取词条。完成后自动加入「我的词书」。</p>
+            <h2>网易云歌单</h2>
+            <p class="lead">粘贴链接，自动提取歌词生词。</p>
             <form id="neteaseForm" class="create-form">
               <label for="neteaseUrl">网易云歌单链接</label>
               <input id="neteaseUrl" type="url" inputmode="url" placeholder="https://music.163.com/#/playlist?id=..." autocomplete="off">
@@ -319,8 +353,8 @@
           </article>
 
           <article>
-            <h2>从本地歌词制作</h2>
-            <p class="lead">支持 M3U、M3U8、JSON、CSV、LRC、TXT 文件，也可直接选择包含 LRC 歌词的文件夹。</p>
+            <h2>本地歌词文件</h2>
+            <p class="lead">支持 M3U / JSON / CSV / LRC / TXT 或歌词文件夹。</p>
             <form id="playlistForm" class="create-form">
               <label for="bookName">词书名称 <small>选填</small></label>
               <input id="bookName" type="text" maxlength="80" placeholder="默认使用歌单名称">
@@ -332,7 +366,7 @@
               </select>
               <label for="bookFiles">歌单和歌词文件</label>
               <input id="bookFiles" type="file" accept=".m3u,.m3u8,.json,.csv,.lrc,.txt" multiple>
-              <label for="bookFolder">或从文件夹选择 LRC 歌词</label>
+              <label for="bookFolder">或选择 LRC 文件夹</label>
               <input id="bookFolder" type="file" webkitdirectory multiple>
               <button type="submit" class="primary" id="importBook" disabled>制作词书</button>
               <p id="importResult" class="import-result" role="status" hidden></p>
@@ -340,8 +374,8 @@
           </article>
 
           <article>
-            <h2>从文本 / 字幕提取</h2>
-            <p class="lead">粘贴台词、文章或字幕文本，自动抽取生词并加入「我的词书」。</p>
+            <h2>文本 / 字幕提取</h2>
+            <p class="lead">粘贴台词、文章或字幕，直接提取生词。</p>
             <form id="textForm" class="create-form">
               <label for="textBookName">词书名称 <small>选填</small></label>
               <input id="textBookName" type="text" maxlength="80" placeholder="默认使用文本书名">
@@ -352,7 +386,7 @@
                 <option value="en">仅英语</option>
               </select>
               <label for="textContent">文本内容 <small>上限 1 MB</small></label>
-              <textarea id="textContent" rows="7" maxlength="1048576" placeholder="粘贴英语或日语文本、台词或字幕…" aria-label="待提取文本"></textarea>
+              <textarea id="textContent" rows="6" maxlength="1048576" placeholder="粘贴英语或日语文本、台词或字幕…" aria-label="待提取文本"></textarea>
               <button type="submit" class="primary" id="extractTextBtn" disabled>提取生词</button>
               <p id="textResult" class="import-result" role="status" hidden></p>
             </form>
@@ -360,23 +394,23 @@
         </div>
     </section>
 
-    <section id="review" class="page two" hidden>
-      <article>
-        <div class="cap list-head">
-          <div class="head-inline">
-            <h2>复习队列</h2>
-            <span class="count" id="reviewCount"></span>
-          </div>
-          <button type="button" class="chip-btn" id="reviewMeanings" aria-pressed="false">显示释义</button>
-        </div>
-        <div id="reviewFilters" class="filter-chips" role="group" aria-label="筛选复习队列"></div>
-        <div id="reviewList"></div>
+    <section id="review" class="page review-grid" hidden>
+      <article id="memoryPanel">
+        <div class="cap"><h2>自适应复习</h2><span class="count" id="memoryModel">FSRS 6</span></div>
+        <p id="memoryTotal"></p>
+        <div class="memory-heading"><b>记忆稳定性</b><small id="memoryScope"></small></div>
+        <div id="memoryBars" role="group" aria-label="按记忆稳定性统计的词数"></div>
+        <p id="memoryNote"></p>
+        <details class="memory-guide">
+          <summary>评分说明</summary>
+          <p>「再看」10 分钟后再练；「模糊」/「记住了」按 FSRS 间隔安排复习。跨词书共用记录，标熟暂停复习且保留历史。</p>
+        </details>
       </article>
-      <article>
-        <h2>记忆曲线</h2>
-        <p>连续选「记住了」，下次复习的间隔会逐渐变长。</p>
-        <div class="chart" role="img" aria-label="间隔依次为 1、3、7、14、30、60 天"></div>
-        <p>选「再看」后 10 分钟复习，重新从第一阶段开始。选「模糊」后 1 天复习，阶段回退一级。</p>
+      <article class="forecast-card">
+        <div class="cap list-head">
+          <h2>未来 7 天待复习</h2>
+        </div>
+        <div id="forecast" class="forecast" role="group" aria-label="未来 7 天待复习词数"></div>
       </article>
       <article class="heatmap-card">
         <div class="cap list-head">
@@ -385,11 +419,16 @@
         </div>
         <div id="heatmap" class="heatmap" role="img" aria-label="近 12 周每日学习热力图"></div>
       </article>
-      <article class="forecast-card">
+      <article class="review-list-card">
         <div class="cap list-head">
-          <h2>未来 7 天待复习预警</h2>
+          <div class="head-inline">
+            <h2>复习队列</h2>
+            <span class="count" id="reviewCount"></span>
+          </div>
+          <button type="button" class="chip-btn" id="reviewMeanings" aria-pressed="false">显示释义</button>
         </div>
-        <div id="forecast" class="forecast" role="group" aria-label="未来 7 天待复习词数"></div>
+        <div id="reviewFilters" class="filter-chips" role="group" aria-label="筛选复习队列"></div>
+        <div id="reviewList" class="scroll-list"></div>
       </article>
       <article class="mastered-card">
         <div class="cap list-head">
@@ -398,8 +437,7 @@
             <span id="masteredCount" class="count"></span>
           </div>
         </div>
-        <p>标记为熟词的词条不再进入学习队列，可随时恢复学习。</p>
-        <div id="masteredList"></div>
+        <div id="masteredList" class="scroll-list"></div>
       </article>
     </section>
 
@@ -407,36 +445,41 @@
       <article>
         <div class="cap list-head">
           <div class="head-inline">
-            <h2>需要巩固的词</h2>
+            <h2>错题本</h2>
             <span id="mistakeCount" class="count"></span>
           </div>
           <button type="button" class="chip-btn" id="mistakeMeanings" aria-pressed="false">显示释义</button>
         </div>
-        <p>选「再看」自动加入，连续两次选「记住了」移出。</p>
-        <div id="mistakeFilters" class="filter-chips" role="group" aria-label="筛选错题"></div>
-        <div class="export-tools mistake-export" aria-label="导出错题">
-          <span>导出错题本</span>
-          <a class="chip-btn" href="/export?scope=mistakes&amp;format=anki">Anki TXT</a>
-          <a class="chip-btn" href="/export?scope=mistakes&amp;format=csv">CSV</a>
-          <a class="chip-btn" href="/export?scope=mistakes&amp;format=md">Markdown</a>
+        <div class="mistake-toolbar">
+          <div id="mistakeFilters" class="filter-chips" role="group" aria-label="筛选错题"></div>
+          <div class="export-tools mistake-export" aria-label="导出错题">
+            <span>导出</span>
+            <a class="chip-btn" href="/export?scope=mistakes&amp;format=anki">Anki TXT</a>
+            <a class="chip-btn" href="/export?scope=mistakes&amp;format=csv">CSV</a>
+            <a class="chip-btn" href="/export?scope=mistakes&amp;format=md">Markdown</a>
+          </div>
         </div>
         <div id="mistakeList"></div>
       </article>
     </section>
 
+    <section id="games" class="page" hidden></section>
+    <section id="civil" class="page" hidden></section>
+    <section id="topics" class="page" hidden></section>
     <section id="settings" class="page two" hidden>
       <article>
-        <h2>自动弹词</h2>
-        <p>在当前会话发送消息后，Agent 开始工作时自动弹出词卡。词卡贴在输入框上方，切换会话或应用时收起。</p>
-        <label class="setting toggle">AGY / Antigravity<input type="checkbox" data-pref="agy"><i></i></label>
-        <label class="setting toggle">ZCode<input type="checkbox" data-pref="zcode"><i></i></label>
+        <div class="cap"><h2>自动弹窗</h2><a class="link" href="#games">训练计划 →</a></div>
+        <div id="agentSettings"></div>
+        <details class="agent-more"><summary>其他客户端</summary><div id="otherAgents"></div></details>
+        <div class="popup-modes" id="st-popup-modes" role="group" aria-label="弹窗内容模式"></div>
+        <p id="st-mode-link" class="mode-link"></p>
         <label class="setting toggle">词卡滑入动画<input type="checkbox" data-pref="motion"><i></i></label>
-        <p>动画跟随 Windows 动画效果设置，关闭后词卡直接显示。</p>
-        <p>每条新消息提醒一次，工具调用和重试不重复提醒。关闭自动弹词后，仍能手动在 Agent 中背词。</p>
+        <div data-frequency-panel></div>
         <div class="pref-row">
           <label for="dailyGoal">每日目标 <small>1–500 词</small></label>
-          <input id="dailyGoal" type="number" min="1" max="500" step="1" inputmode="numeric" aria-label="每日目标">
+          <input id="dailyGoal" type="number" min="1" max="500" step="1" inputmode="numeric" aria-label="每日目标" aria-describedby="goalHint">
         </div>
+        <p id="goalHint" class="sr-only">每日目标只用来记录进度。</p>
         <div class="pref-row">
           <label for="studyMode">默认练习模式</label>
           <select id="studyMode" aria-label="默认练习模式">
@@ -467,7 +510,6 @@
       <article>
         <h2>本机活动</h2>
         <div id="events"></div>
-        <p>状态来自 AGY 会话状态库和 ZCode 任务日志。这里只显示状态与词卡动作，学习记录保存在这台电脑上。</p>
       </article>
     </section>
   </main>

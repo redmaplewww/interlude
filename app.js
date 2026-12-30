@@ -4,6 +4,9 @@ const $ = id => document.getElementById(id);
 const all = sel => [...document.querySelectorAll(sel)];
 
 const paths = {
+  games: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 17.5h7M17.5 14v7',
+  civil: 'M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v1H9zM9 12l2 2 4-4M9 17h6',
+  topic: 'M4 5a3 3 0 0 1 6 0v14a3 3 0 0 0-6 0zM14 5a3 3 0 0 1 6 0v14a3 3 0 0 0-6 0zM10 5a3 3 0 0 1 4 0',
   books: 'M4 4v16M8 4v16M12 6v14M15 4l5 15M4 8h4m-4 9h4',
   book: 'M12 6Q8 3 2 4v15q6-1 10 2 4-3 10-2V4Q16 3 12 6v15',
   bookmark: 'M6 3h12v18l-6-4-6 4z',
@@ -22,6 +25,9 @@ all('[data-icon]').forEach(node => {
 
 const labels = { agy: 'AGY', zcode: 'ZCode' };
 const views = {
+  games: '脑力训练',
+  civil: '考公刷题',
+  topics: '领域导学',
   today: '今日学习',
   books: '单词书',
   create: '音乐拾词',
@@ -29,9 +35,11 @@ const views = {
   mistakes: '错题本',
   settings: '弹窗设置'
 };
+const VOCAB_VIEWS = new Set(['today', 'books', 'create', 'review', 'mistakes']);
 const grades = all('[data-grade]');
 const bookTabs = all('[data-book-tab]');
-const duration = seconds => (seconds < 3600 ? Math.max(1, Math.round(seconds / 60)) + ' 分钟后' : Math.round(seconds / 86400) + ' 天后');
+const duration = seconds => seconds < 3600 ? Math.max(1, Math.round(seconds / 60)) + ' 分钟后'
+  : seconds < 86400 ? Math.round(seconds / 3600) + ' 小时后' : Math.round(seconds / 86400) + ' 天后';
 const dateText = stamp =>
   new Date(stamp * 1000).toLocaleString('zh-CN', {
     month: 'short',
@@ -51,6 +59,8 @@ let activeTagFilter = '';
 let booksTab = 'library';
 let booksTabInitialized = false;
 let skipBelow = { ja: 0, en: 0 };
+let filterSaves = Promise.resolve(), filterPending = 0, playlistFilterKey = '';
+const countText = n => n.toLocaleString('zh-CN');
 let importing = false;
 let audio, audioUrl;
 let soundToken = 0;
@@ -198,6 +208,9 @@ function cardTagNodes(c, { max = 10, showFreq = false, showStatus = false, showU
 
 function view() {
   const id = location.hash.slice(1);
+  if (id.startsWith('games/')) return 'games';
+  if (id.startsWith('civil/')) return 'civil';
+  if (id.startsWith('topics/')) return 'topics';
   if (id === 'playlists') {
     booksTab = 'mine';
     booksTabInitialized = true;
@@ -218,6 +231,7 @@ function setBooksTab(tab, focusTab = false) {
   $('libraryPanel').hidden = tab !== 'library';
   $('myBooksPanel').hidden = tab !== 'mine';
   if (model && view() === 'books') {
+    if (!filterPending) skipBelow = { ...model.study.skipBelow };
     const book = model.study.books.find(item => item.id === model.study.active);
     const priority = model.study.playlists.find(item => item.id === model.study.priority);
     $('date').textContent =
@@ -225,7 +239,10 @@ function setBooksTab(tab, focusTab = false) {
         ? (priority ? '当前优先  /  ' + priority.name : '词书  /  我的词书')
         : (priority ? '当前优先  /  ' + priority.name + '（内置词库备用）' : '正在学习  /  ' + (book ? book.name : ''));
     if (tab === 'mine') renderBooks();
-    if (tab === 'library' && !draft && book) editBook(book);
+    if (tab === 'library') {
+      if (!draft && book) editBook(book);
+      else if (draft && draft.cutoff !== skipBelow[draft.lang]) rangeChange();
+    }
   }
 }
 
@@ -246,21 +263,42 @@ bookTabs.forEach((button, index) => {
 
 function navigate() {
   const currentView = view();
+  const activeModule = VOCAB_VIEWS.has(currentView) ? 'vocab' : currentView;
   $('title').textContent = views[currentView];
-  document.title = views[currentView] + ' · 顺手背词';
-  all('nav a').forEach(node => {
-    const isActive = node.hash === '#' + currentView;
+  document.title = views[currentView] + ' · 幕间';
+  all('header nav a').forEach(node => {
+    const isActive = (node.dataset.module || node.hash.slice(1)) === activeModule;
     node.classList.toggle('active', isActive);
     if (isActive) node.setAttribute('aria-current', 'page');
     else node.removeAttribute('aria-current');
   });
+  const subnav = $('vocabSubnav');
+  if (subnav) {
+    subnav.hidden = !model || activeModule !== 'vocab';
+    subnav.querySelectorAll('a').forEach(node => {
+      const isSub = node.hash === '#' + currentView;
+      node.classList.toggle('active', isSub);
+      if (isSub) node.setAttribute('aria-current', 'page');
+      else node.removeAttribute('aria-current');
+    });
+  }
+  if (currentView !== 'games') window.closeGameDialog?.();
   all('.page').forEach(node => { node.hidden = !model || node.id !== currentView; });
   if (currentView !== 'today') selected = null;
   if (!model) return;
   const { study } = model;
   const book = study.books.find(b => b.id === study.active);
   const playlist = study.playlists.find(b => b.id === study.priority);
-  if (['review', 'mistakes'].includes(currentView)) {
+  if (currentView === 'games') {
+    $('date').textContent = '今天的训练和成绩';
+    window.refreshGames?.();
+  } else if (currentView === 'civil') {
+    $('date').textContent = '行测五大模块速刷与错题本';
+    window.refreshCivil?.();
+  } else if (currentView === 'topics') {
+    $('date').textContent = '按模块读一节，再用变式题巩固';
+    window.refreshTopics?.();
+  } else if (['review', 'mistakes'].includes(currentView)) {
     $('date').textContent = (playlist ? playlist.name + ' + ' : '') + book.name + '   ·   第 ' + book.start + '–' + book.end + ' 词';
   } else if (currentView === 'create') {
     $('date').textContent = '歌单 · 歌词 · 文本生词提取';
@@ -275,7 +313,14 @@ function navigate() {
     $('date').textContent = now.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' }) + ' · ' + now.toLocaleDateString('zh-CN', { weekday: 'long' });
   }
   if (currentView === 'today') renderCard();
-  if (currentView === 'books' && booksTab === 'mine') renderBooks();
+  if (currentView === 'review') {
+    renderMemory(study.fsrs);
+    renderHeatmap(study);
+    renderForecast(study);
+    renderMastered(study);
+    renderList('review', study.deck, false);
+  }
+  if (currentView === 'mistakes') renderList('mistake', study.mistakes, true);
 }
 
 function connectivity(ok) {
@@ -285,7 +330,7 @@ function connectivity(ok) {
   $('health').textContent = ok ? '本地桥接在线' : '正在重连';
   all('[data-pref], [data-grade], #masterWord').forEach(n => { n.disabled = !ok; });
   all('[data-mode], #starWord').forEach(n => { n.disabled = !ok; });
-  if (draft) $('saveBook').disabled = !ok || !valid() || saving;
+  if (draft) $('saveBook').disabled = !canSaveRange();
   updateUpload();
   if (!ok) all('.agent button').forEach(n => { n.disabled = true; });
 }
@@ -299,6 +344,7 @@ async function refresh() {
     if (seq !== serial) return;
     if (model && (model.study.active !== data.study.active || model.study.revision !== data.study.revision)) {
       selected = null;
+      masteredExtra = null;
     }
     if (model && (model.study.active !== data.study.active || model.study.total !== data.study.total) && view() !== 'books') {
       draft = null;
@@ -430,7 +476,7 @@ function renderCard() {
     if (!total) {
       $('completeTitle').textContent = filtered ? '当前难度过滤下没有可学词条' : '当前词书暂无词条';
       $('nextTime').textContent = filtered
-        ? '你可以在「我的词书」中放宽跳过的难度等级，或切换到其他词书。'
+        ? '打开「单词书」，将当前语言改为「不跳过」，或切换到其他词书。'
         : '去「单词书」选择一本词书或调整范围即可开始学习。';
     } else if (nextDue) {
       $('completeTitle').textContent = '这一轮学完了';
@@ -441,7 +487,7 @@ function renderCard() {
     }
     return;
   }
-  const kind = selected ? '自主复习' : card.version ? '到期复习' : '新词';
+  const kind = selected ? '自主复习' : card.version || card.memory ? '到期复习' : '新词';
   $('kind').textContent = card.track ? '歌单 · ' + kind : kind;
   $('word').lang = card.lang;
   $('sound').title = '播放发音 (R)';
@@ -452,8 +498,8 @@ function renderCard() {
     booksTab = card.playlist ? 'mine' : 'library';
     booksTabInitialized = true;
   };
-  const num = card.playlist ? card.number : Math.max(1, card.number - current.start + 1);
-  const denom = card.bookSize || current.end - current.start + 1;
+  const num = card.studyNumber || (card.playlist ? card.number : Math.max(1, card.number - current.start + 1));
+  const denom = card.studySize || card.bookSize || current.end - current.start + 1;
   $('number').textContent = String(num).padStart(2, '0') + ' / ' + denom;
   $('word').style.setProperty('--length', Math.max(7, card.word.length));
   ['word', 'ipa', 'sample'].forEach(k => { $(k).lang = card.lang; });
@@ -560,6 +606,8 @@ function renderCard() {
   $('reveal').hidden = isPractice || opened;
   grades.forEach((button, i) => {
     button.querySelector('small').textContent = duration(card.intervals[i]);
+    button.title = 'FSRS · ' + ['没想起来', '费力才想起', '顺利想起'][i] +
+      '，' + duration(card.intervals[i]) + '复习';
   });
 }
 
@@ -643,13 +691,14 @@ async function toggleStar() {
 async function masterCurrent() {
   if (!online || !card || saving) return;
   saving = true;
+  const current = card;
   try {
-    await post('master', { word: card.id, version: card.version });
+    await post('master', { word: current.id, version: current.version });
     selected = null;
     opened = false;
     practiceChecked = false;
     practiceVerdict = null;
-    toast('已标熟 · ' + card.word);
+    toast('已标熟 · ' + current.word);
   } catch (e) {
     toast(e.message);
   } finally {
@@ -809,8 +858,10 @@ function renderList(id, items, mistakes) {
     head.lang = c.lang;
     const meta = element('small');
     if (due) meta.append(element('span', '已到期', 'badge-due'));
-    const stageText = (mistakes ? '再看 ' + c.mistakes + ' 次 · ' : '') + (due ? '' : dateText(c.due) + ' · ') + (c.stage ? '第 ' + c.stage + ' 阶段' : '初记');
-    meta.append(document.createTextNode(stageText));
+    const record = c.memory?.reviews ? '已评 ' + c.memory.reviews + ' 次' : '待复习';
+    meta.append(document.createTextNode((mistakes ? '再看 ' + c.mistakes + ' 次 · ' : '') +
+      (due ? '' : dateText(c.due) + ' · ') + record));
+    if (c.memory) meta.title = '记忆稳定性 ' + c.memory.stability + ' 天 · 难度 ' + c.memory.difficulty + ' / 10';
     copy.append(head);
     const pills = cardTagNodes(c, { max: 4, showFreq: true, showStatus: !mistakes && c.mistakes >= 2, showUngraded: false });
     const userPills = (Array.isArray(c.user_tags) ? c.user_tags : []).map(tag => element('span', tag, 'tag tag-user'));
@@ -872,10 +923,39 @@ function renderList(id, items, mistakes) {
 function renderAgents() {
   const { sources, study, bridge, events } = model;
   const prefs = study.settings;
+  Object.assign(labels,bridge.agents);
+  const opened=Object.keys(sources).filter(k=>sources[k].state!=='offline');
+  const common=new Set(['agy','zcode','codex','wb','opencode','cc','claude',...opened]);
+  const keys=Object.keys(sources);
+  const signature=keys.join(',')+'|'+opened.join(',');
+  if($('agentSettings').dataset.list!==signature){
+    $('agentSettings').dataset.list=signature;
+    $('agentSettings').replaceChildren();
+    $('otherAgents').replaceChildren();
+    for(const key of keys){
+      const item=element('label','','setting toggle');
+      const c=element('input');
+      c.type='checkbox';c.dataset.pref=key;c.checked=prefs[key];
+      c.onchange=async()=>{
+        c.disabled=true;
+        try{await post('settings',{[key]:c.checked})}
+        catch(e){c.checked=!c.checked;toast(e.message)}
+        finally{c.disabled=false;await refresh()}
+      };
+      const name=element('div');
+      name.append(element('b',key==='agy'?'AGY / Antigravity':labels[key]));
+      if(opened.includes(key))name.append(element('small',sources[key].kind));
+      item.append(name,c,element('i'));
+      $(common.has(key)?'agentSettings':'otherAgents').append(item);
+    }
+    $('otherAgents').parentElement.querySelector('summary').textContent='其他客户端（'+$('otherAgents').childElementCount+'）';
+  }
   $('sourceList').replaceChildren();
-  for (const [key, s] of Object.entries(sources)) {
+  if(!opened.length)$('sourceList').append(element('p','还没有检测到打开的客户端。','ga-muted'));
+  for (const key of opened) {
+    const s=sources[key];
     const row = element('div', '', 'agent ' + s.state);
-    const logo = element('span', key === 'agy' ? 'A' : 'Z', 'logo ' + key);
+    const logo = element('span', labels[key].slice(0,1), 'logo ' + key);
     const info = element('div');
     const status = {
       offline: '未打开',
@@ -886,14 +966,37 @@ function renderAgents() {
     const extra = bridge.popup === key ? ' · 已弹出' : (!prefs[key] ? ' · 已暂停' : '');
     info.append(element('b', labels[key]), element('small', status[s.state] + extra));
     const pending = bridge.request === key;
-    const button = element('button', pending ? '取消' : '背一个');
+    const popupMode = bridge.training?.mode;
+    const directTopic = popupMode === 'topic';
+    const directCivil = popupMode === 'civil';
+    const button = element('button', pending ? '取消' : directTopic ? '推导学卡' : directCivil ? '刷一题' : '背一个');
     button.type = 'button';
-    button.disabled = !online || !bridge.popupOwner || s.state === 'offline' || (!pending && !study.next);
-    button.title = bridge.popupOwner ? '切回 ' + labels[key] + ' 窗口立即背一个词' : '当前实例仅提供网页学习（未接管桌面弹窗）';
+    button.disabled = !online || !bridge.popupOwner || s.state === 'offline' ||
+      (!pending && !directTopic && !directCivil && !study.next);
+    button.title = !bridge.popupOwner
+      ? '当前实例仅提供网页学习（未接管桌面弹窗）'
+      : directTopic
+        ? '切回 ' + labels[key] + ' 窗口立即推一张导学卡'
+        : directCivil
+          ? '切回 ' + labels[key] + ' 窗口立即刷一道考公题'
+          : '切回 ' + labels[key] + ' 窗口立即背一个词';
     button.onclick = async () => {
       try {
-        await post('offer', { source: pending ? null : key });
-        toast(pending ? '已取消' : '请在 2 分钟内切回 ' + labels[key] + '，词卡会贴在对话输入框旁');
+        const payload = pending
+          ? { source: null }
+          : directTopic
+            ? { source: key, topic: true }
+            : directCivil
+              ? { source: key, civil: true }
+              : { source: key };
+        await post('offer', payload);
+        toast(pending
+          ? '已取消'
+          : directTopic
+            ? '请在 2 分钟内切回 ' + labels[key] + '，导学卡会贴在对话输入框旁'
+            : directCivil
+              ? '请在 2 分钟内切回 ' + labels[key] + '，考公题会贴在对话输入框旁'
+              : '请在 2 分钟内切回 ' + labels[key] + '，词卡会贴在对话输入框旁');
         await refresh();
       } catch (e) {
         toast(e.message);
@@ -902,13 +1005,30 @@ function renderAgents() {
     row.append(logo, info, button);
     $('sourceList').append(row);
   }
-  $('rule').textContent = !bridge.popupOwner
+  const popupMode = bridge.training?.mode || 'plan';
+  const popupModeLabel = ({
+    plan: '按计划执行', topic: '领域导学', words: '只背单词',
+    civil: '只刷考公题', games: '自由练习', relax: '只玩放松游戏',
+  })[popupMode] || '按计划执行';
+  const ruleText = !bridge.popupOwner
     ? '当前服务以网页模式运行（--no-popup），不接管桌面弹窗。'
     : bridge.request
-      ? '切回 ' + labels[bridge.request] + ' 即可看到词卡。'
+      ? '切回 ' + labels[bridge.request] + (bridge.requestGame ? ' 即可玩游戏。' : bridge.requestCivil ? ' 即可看到考公题。' : bridge.requestTopic ? ' 即可看到导学卡。' : ' 即可看到词卡。')
       : prefs.auto
-        ? '发出消息后，Agent 一开始工作，词卡就会弹在当前对话输入框上方。'
-        : '自动弹词已暂停。点击「背一个」，再切回对应窗口即可学习。';
+        ? '发送消息后，在对话输入框旁' + ({plan:'按训练计划依次弹出',relax:'弹出放松游戏',games:'弹出小游戏',words:'弹出词卡',civil:'弹出考公刷题卡',topic:'弹出领域导学卡'}[popupMode] || '弹出词卡') + '。'
+        : '自动弹窗已暂停。仍可手动背词或玩游戏。';
+  const ruleNode = $('rule');
+  ruleNode.hidden = false;
+  ruleNode.replaceChildren(
+    document.createTextNode('当前弹窗模式：'),
+    element('b', popupModeLabel),
+    document.createTextNode('。' + ruleText)
+  );
+  if (popupMode === 'topic') {
+    const topicLink = element('a', '去领域导学 →', 'link');
+    topicLink.href = '#topics';
+    ruleNode.append(document.createTextNode(' '), topicLink);
+  }
 
   $('runtimeInfo').replaceChildren(
     element('b', '本机运行状态：'),
@@ -921,7 +1041,7 @@ function renderAgents() {
 
   $('events').replaceChildren();
   if (!events.length) {
-    $('events').append(element('div', '暂无活动记录。发一条消息给 AGY 或 ZCode 后，这里会显示触发状态。', 'empty'));
+    $('events').append(element('div', '暂无活动记录。在客户端发送任务后，这里会显示触发状态。', 'empty'));
     return;
   }
   events.forEach(e => {
@@ -1042,9 +1162,112 @@ function renderMastered(study) {
   }
 }
 
+function initFrequencyPanels(){
+  for(const panel of all('[data-frequency-panel]')){
+    panel.innerHTML=`<div class="freq-line">
+      <h3>每个任务弹几次</h3>
+      <div class="freq-select" role="group" aria-label="弹窗频率">
+        <button data-freq="once">只弹一次</button>
+        <button data-freq="count">指定次数</button>
+        <button data-freq="continuous">持续到任务结束</button>
+      </div>
+      <div class="freq-args">
+        <label hidden>最多 <input aria-label="每个任务最多弹出次数" data-freq-val="perTask" type="number" min="2" max="999" step="1" inputmode="numeric"> 次</label>
+        <label hidden>间隔 <input aria-label="完成后的间隔秒数" data-freq-val="gapSeconds" type="number" min="1" max="60" step="1" inputmode="numeric"> 秒</label>
+      </div></div><div class="freq-hint" aria-live="polite"></div>`;
+    for(const b of panel.querySelectorAll('[data-freq]')){
+      b.onclick=()=>writeFrequency({frequency:b.dataset.freq});
+    }
+    for(const input of panel.querySelectorAll('[data-freq-val]')){
+      input.onkeydown=e=>{if(e.key==='Enter')input.blur()};
+      input.onchange=()=>{
+        if(!input.value||!input.checkValidity()||!Number.isInteger(input.valueAsNumber)){
+          toast('请输入 '+input.min+' 到 '+input.max+' 的整数');
+          input.value=model.bridge.training[input.dataset.freqVal];
+          return;
+        }
+        writeFrequency({[input.dataset.freqVal]:input.valueAsNumber});
+      };
+    }
+  }
+  renderFrequency();
+}
+let freqPending=0, freqWrites=Promise.resolve();
+function writeFrequency(change){
+  freqPending++;
+  freqWrites=freqWrites.then(async()=>{
+    try{
+      await post('popup-frequency',change);
+      toast('已保存弹窗频率');
+    }catch(e){toast(e.message)}
+    finally{freqPending--;await refresh()}
+  });
+}
+const POPUP_MODES = [
+  ['plan', '按计划执行'],
+  ['topic', '领域导学'],
+  ['words', '只背单词'],
+  ['civil', '只刷考公题'],
+  ['games', '自由练习'],
+  ['relax', '只玩放松游戏'],
+];
+const POPUP_MODE_LINKS = {
+  plan: ['按计划依次弹出每日脑力训练与后续环节', '#games', '查看训练计划 →'],
+  topic: ['当前自动弹出所选领域的导学与复习微卡', '#topics', '选择学习方向 →'],
+  words: ['按计划弹出单词与到期复习词卡', '#books', '选择词书 →'],
+  civil: ['按行测模块弹出考公刷题卡', '#civil', '进入考公刷题 →'],
+  games: ['在等待间隙弹出自由练习小游戏', '#games', '选择小游戏 →'],
+  relax: ['在任务完成后弹出放松小游戏', '#games/rest', '选择放松游戏 →'],
+};
+function renderPopupModes() {
+  const host = $('st-popup-modes');
+  if (!host) return;
+  const training = model?.bridge?.training;
+  const mode = training?.mode || 'plan';
+  host.innerHTML = POPUP_MODES.map(([key, label]) =>
+    `<button type="button" class="chip-btn popup-mode" data-popup-mode="${key}" aria-pressed="${key === mode}">${label}</button>`
+  ).join('');
+  for (const btn of host.querySelectorAll('[data-popup-mode]')) {
+    btn.onclick = async () => {
+      if (!model?.bridge?.training || btn.getAttribute('aria-pressed') === 'true') return;
+      btn.disabled = true;
+      try {
+        await post('game-config', { ...model.bridge.training, mode: btn.dataset.popupMode });
+        toast('已切换弹窗模式');
+      } catch (e) {
+        toast(e.message);
+      } finally {
+        await refresh();
+      }
+    };
+  }
+  const link = $('st-mode-link');
+  if (!link) return;
+  const info = POPUP_MODE_LINKS[mode] || POPUP_MODE_LINKS.plan;
+  const a = element('a', info[2], 'ga-link');
+  a.href = info[1];
+  link.replaceChildren(document.createTextNode(info[0] + ' · '), a);
+}
+function renderFrequency(){
+  const c=model?.bridge.training;
+  if(!c||freqPending)return;
+  const count=c.frequency==='count',once=c.frequency==='once';
+  for(const panel of all('[data-frequency-panel]')){
+    for(const b of panel.querySelectorAll('[data-freq]')) b.setAttribute('aria-pressed',b.dataset.freq===c.frequency);
+    for(const el of panel.querySelectorAll('[data-freq-val]')){
+      const k=el.dataset.freqVal;
+      el.parentElement.hidden=k==='perTask'?!count:once;
+      if(document.activeElement!==el)el.value=c[k];
+    }
+    panel.querySelector('.freq-args').hidden=once;
+    panel.querySelector('.freq-hint').textContent=once?'每次发送只能完成一局游戏或背一个词。放松游戏也算一次，结算后只能收起。':
+      (count?'每次发送最多 '+c.perTask+' 次，训练、放松和词卡共用次数。':'任务结束前可连续练习。')+
+      '每次完成后等 '+c.gapSeconds+' 秒再弹，点「立即继续」也计次。点 × 停止本次提醒。';
+  }
+}
 function render() {
   const { study } = model;
-  const { deck, learned, today, streak, pending, settings } = study;
+  const { learned, today, streak, pending, settings } = study;
   const book = study.books.find(b => b.id === study.active);
   const priority = study.playlists.find(b => b.id === study.priority);
   $('deckTitle').textContent = priority ? priority.name : book.name;
@@ -1056,9 +1279,11 @@ function render() {
   $('deckTitle').onclick = openTargetTab;
   $('switchDeckLink').onclick = openTargetTab;
   $('deckRange').textContent = priority
-    ? '歌单优先 · ' + priority.count + ' 个歌单词'
+    ? '优先 ' + countText(study.eligible?.priority ?? priority.count) + ' 词' +
+      (study.eligible?.fallback ? ' · 备用 ' + countText(study.eligible.fallback) + ' 词' : '')
     : (book.end - book.start + 1 === book.size ? '整本' : '第 ' + book.start + '–' + book.end + ' 词') +
-      ' · ' + (book.shuffle ? '乱序' : '顺序');
+      ' · ' + (book.shuffle ? '乱序' : '顺序') +
+      (study.skipBelow?.[book.lang] ? ' · 筛选后 ' + countText(study.total) + ' 词' : '');
   $('streak').textContent = streak ? '连续 ' + streak + ' 天' : '今天开始';
   $('learned').textContent = today;
   $('due').textContent = pending;
@@ -1066,6 +1291,14 @@ function render() {
   $('progress').max = Math.max(1, study.total);
   $('progress').value = learned;
   $('progressText').textContent = learned + ' / ' + study.total;
+  const vocab = study.vocab || {};
+  $('vocabEstimate').textContent = Number(vocab.estimated || 0).toLocaleString('zh-CN');
+  $('vocabLearned').textContent = Number(vocab.learned || 0).toLocaleString('zh-CN');
+  $('vocabMastered').textContent = Number(vocab.mastered || 0).toLocaleString('zh-CN');
+  $('vocabReview').textContent = Number(vocab.review || 0).toLocaleString('zh-CN');
+  $('vocabNote').textContent = '总记录 ' + Number(vocab.total || 0).toLocaleString('zh-CN') +
+    (priority ? ' · 优先书已学 ' : ' · 当前书已学 ') + Number(vocab.current?.learned || 0).toLocaleString('zh-CN') +
+    ' / ' + Number(vocab.current?.total || 0).toLocaleString('zh-CN');
   all('[data-pref]').forEach(el => {
     const v = settings[el.dataset.pref];
     if (el.type === 'checkbox') el.checked = v;
@@ -1074,13 +1307,9 @@ function render() {
   if (document.activeElement !== $('dailyGoal')) $('dailyGoal').value = study.dailyGoal ?? 20;
   if (document.activeElement !== $('studyMode')) $('studyMode').value = study.studyMode || 'normal';
   renderGoal(study);
-  renderHeatmap(study);
-  renderForecast(study);
-  renderMastered(study);
   renderAgents();
-  renderBooks();
-  renderList('review', deck, false);
-  renderList('mistake', study.mistakes, true);
+  renderFrequency();
+  renderPopupModes();
   navigate();
 }
 
@@ -1290,12 +1519,28 @@ document.addEventListener('keydown', e => {
   }
 });
 
-// Memory curve chart
-[1, 3, 7, 14, 30, 60].forEach(n => {
-  const bar = element('div', n + ' 天');
-  bar.style.height = (30 + Math.round(2.2 * n)) + 'px';
-  document.querySelector('.chart').append(bar);
-});
+function renderMemory(info) {
+  $('memoryPanel').hidden = !info;
+  if (!info) return;
+  $('memoryModel').textContent = info.model;
+  $('memoryTotal').textContent = info.ratings
+    ? '根据全部词书中 ' + countText(info.words) + ' 个词的 ' + countText(info.ratings) + ' 次评分安排复习。'
+    : '给第一个词评分后，这里会显示你的复习数据。';
+  const total = info.stability.reduce((sum, n) => sum + n, 0);
+  $('memoryScope').textContent = '当前范围 · ' + countText(total) + ' 词';
+  const labels = ['不足 1 天', '1 至不足 3 天', '3 至不足 7 天', '7 至不足 30 天', '30 天及以上'];
+  $('memoryBars').replaceChildren(...info.stability.map((n, i) => {
+    const row = element('div', '', 'memory-row');
+    const track = element('span', '', 'memory-track');
+    const fill = element('i');
+    fill.style.width = (100 * n / Math.max(total, 1)) + '%';
+    track.append(fill);
+    row.append(element('span', labels[i]), track, element('b', countText(n)));
+    return row;
+  }));
+  $('memoryNote').textContent = '天数表示上次评分后，预计回忆概率降到 ' + info.retention +
+    '% 所需的时间。每个词只算一次，已标熟的词不计入图中。';
+}
 
 // Built-in books & range plan
 const covers = {
@@ -1387,17 +1632,32 @@ function valid() {
   );
 }
 
+function canSaveRange() {
+  return !!draft && valid() && online && !saving && !filterPending && draft.eligible > 0;
+}
+
 function rangeChange() {
   if (!draft) return;
+  const lang = draft.lang;
+  const control = $('librarySkip');
+  if (control.dataset.language !== lang) {
+    const original = $(lang === 'en' ? 'skipEn' : 'skipJa');
+    control.replaceChildren(...Array.from(original.options, option => option.cloneNode(true)));
+    control.dataset.language = lang;
+    $('librarySkipLabel').textContent = lang === 'en' ? '英语跳过' : '日语跳过';
+  }
+  draft.cutoff = skipBelow[lang];
+  control.value = String(draft.cutoff);
   const start = (draft.start = $('first').valueAsNumber);
   const end = (draft.end = $('last').valueAsNumber);
   const block = (start - 1) % 100 === 0 && end === Math.min(start + 99, draft.size);
   $('blocks').value = start === 1 && end === draft.size ? 'all' : block ? String(start) : 'custom';
+  draft.eligible = draft.cutoff ? null : end - start + 1;
   $('rangeText').textContent = valid()
-    ? '本次范围共 ' + (end - start + 1).toLocaleString('zh-CN') + ' 词'
+    ? (draft.cutoff ? '正在筛选…' : '本次范围共 ' + countText(end - start + 1) + ' 词')
     : '请填写 1 至 ' + draft.size + ' 之间的序号，起始序号不能超过结束序号';
   $('rangeText').classList.toggle('invalid', !valid());
-  $('saveBook').disabled = !valid() || !online || saving;
+  $('saveBook').disabled = !canSaveRange();
   preview(0);
 }
 
@@ -1408,7 +1668,7 @@ function preview(startAt) {
   $('prev').disabled = $('next').disabled = true;
   $('examples').replaceChildren();
   $('page').textContent = valid() ? '读取中…' : '调整范围后预览';
-  if (!valid()) return;
+  if (!valid() || filterPending) return;
   previewTimer = setTimeout(async () => {
     try {
       const result = await post('preview', {
@@ -1418,7 +1678,16 @@ function preview(startAt) {
         offset,
         query: $('filter').value
       });
-      if (seq !== previewSeq) return;
+      if (seq !== previewSeq || !draft) return;
+      draft.eligible = result.eligible ?? draft.end - draft.start + 1;
+      const skipped = draft.end - draft.start + 1 - draft.eligible;
+      if (draft.cutoff) {
+        $('rangeText').textContent = draft.eligible
+          ? '可学 ' + countText(draft.eligible) + ' 词 · 已跳过 ' + countText(skipped) + ' 词'
+          : '此范围的词已全部跳过。可改为「不跳过」或换一本书。';
+        $('rangeText').classList.toggle('invalid', !draft.eligible);
+      }
+      $('saveBook').disabled = !canSaveRange();
       for (const c of result.items) {
         const row = element('div', '', 'example');
         const term = element('b', c.word);
@@ -1438,7 +1707,7 @@ function preview(startAt) {
       }
       $('page').textContent = result.count
         ? (offset + 1) + '–' + (offset + result.items.length) + ' / ' + result.count
-        : '没有匹配的词';
+        : draft.eligible ? '没有匹配的词' : '此范围已全部跳过';
       $('prev').disabled = !offset;
       $('next').disabled = offset + result.items.length >= result.count;
     } catch {
@@ -1479,10 +1748,10 @@ $('next').onclick = () => preview(offset + 5);
 
 $('configure').onsubmit = async e => {
   e.preventDefault();
-  if (!valid() || saving || !online) return;
+  if (!canSaveRange()) return;
   saving = true;
   $('saveBook').disabled = true;
-  const { id: book, start, end, shuffle, name } = draft;
+  const { id: book, start, end, shuffle, name, eligible } = draft;
   try {
     await post('plan', { book, start, end, shuffle });
     selected = null;
@@ -1491,12 +1760,12 @@ $('configure').onsubmit = async e => {
     await refresh();
     draft = null;
     location.hash = 'today';
-    toast('已切换到' + name + ' · 共 ' + (end - start + 1).toLocaleString('zh-CN') + ' 词');
+    toast('已切换到' + name + ' · 可学 ' + countText(eligible) + ' 词');
   } catch (err) {
     toast(err.message);
   } finally {
     saving = false;
-    $('saveBook').disabled = !online || !valid();
+    $('saveBook').disabled = !canSaveRange();
   }
 };
 
@@ -1686,21 +1955,23 @@ function coverMetaForPlaylist(book, idx) {
 
 function renderBooks() {
   const { playlists, priority } = model.study;
-  skipBelow = {
-    ja: Number(model.study.skipBelow?.ja || 0),
-    en: Number(model.study.skipBelow?.en || 0)
-  };
+  $('skipJa').value = String(skipBelow.ja);
+  $('skipEn').value = String(skipBelow.en);
   if (playlists.length && !playlists.some(b => b.id === shownBook)) {
     shownBook = (playlists.find(b => b.id === priority) || playlists[0]).id;
   }
   const key = JSON.stringify([
     playlists.map(b => [b.id, b.count, b.tracks, b.name, b.langs]),
     priority,
-    shownBook,
-    skipBelow.ja,
-    skipBelow.en
+    shownBook
   ]);
-  if (key === bookRenderKey) return;
+  if (key === bookRenderKey) {
+    if (playlistCards.length && playlistFilterKey !== JSON.stringify(skipBelow)) {
+      playlistPage = 0;
+      renderPlaylistWords();
+    }
+    return;
+  }
   bookRenderKey = key;
 
   $('bookCount').textContent = playlists.length + ' 本';
@@ -1724,7 +1995,7 @@ function renderBooks() {
     nameNode.title = book.name;
     meta.append(
       nameNode,
-      element('small', book.count.toLocaleString('zh-CN') + ' 词 · ' + Math.max(0, book.tracks - book.missing.length) + ' 首')
+      element('small', '原书 ' + countText(book.count) + ' 词 · ' + Math.max(0, book.tracks - book.missing.length) + ' 首')
     );
     cardBtn.append(cover, meta);
     cardBtn.onclick = () => {
@@ -1746,14 +2017,19 @@ function renderBooks() {
 
   const isPriority = book.id === priority;
   $('bookTitle').textContent = book.name;
-  $('detailWordCount').textContent = book.count.toLocaleString('zh-CN') + ' 词';
+  $('detailWordCount').textContent = '原书 ' + countText(book.count) + ' 词';
   $('bookInfo').textContent = '正在读取词条…';
   $('bookWords').replaceChildren();
+  $('tagSummary').replaceChildren();
+  $('wordCount').textContent = $('wordPage').textContent = '';
   playlistCards = [];
 
   $('learnPlaylist').textContent = isPriority ? '继续学习这本书' : '去学习这本书';
+  $('learnPlaylist').disabled = true;
   $('learnPlaylist').onclick = async () => {
     try {
+      await filterSaves;
+      if ($('learnPlaylist').disabled || shownBook !== book.id) return;
       if (model.study.priority !== book.id) {
         await post('priority', { book: book.id });
         await refresh();
@@ -1781,9 +2057,7 @@ function renderBooks() {
   const langs = book.langs || [];
   $('skipJaWrap').hidden = !langs.includes('ja');
   $('skipEnWrap').hidden = !langs.includes('en');
-  $('skipJa').value = String(skipBelow.ja);
-  $('skipEn').value = String(skipBelow.en);
-  updateSkipHint(book.count, book.count);
+  $('skipHint').textContent = '正在统计可学词数…';
 
   loadBookWords(book.id, key);
 }
@@ -1801,21 +2075,28 @@ function updateSkipHint(afterFilter, total) {
     parts.push('日语跳过 N' + (6 - skipBelow.ja) + ' 及以下');
   }
   if (!$('skipEnWrap').hidden && skipBelow.en > 0) {
-    const map = { 1: '基础', 2: '中级及以下', 3: '进阶及以下' };
-    parts.push('英语跳过' + map[skipBelow.en]);
+    const map = { 1: 'CET-4', 2: 'CET-4、CET-6 和考研', 3: '进阶及以下' };
+    parts.push('英语跳过 ' + map[skipBelow.en]);
   }
-  $('skipHint').textContent = parts.length
-    ? parts.join('，') + ' · 已跳过 ' + skipped + ' 词（未分级词保留，学习队列同步生效）'
-    : '当前未跳过任何难度等级，修改后网页和桌面词卡同步生效。';
+  $('detailWordCount').textContent = '可学 ' + countText(afterFilter) + ' / ' + countText(total) + ' 词';
+  $('learnPlaylist').disabled = !afterFilter;
+  $('skipHint').textContent = !afterFilter ? '本书的词已全部跳过。改为「不跳过」即可恢复。'
+    : parts.length ? parts.join('，') + ' · 本书已跳过 ' + countText(skipped) + ' 词'
+    : '本书不跳过任何等级。改动立即用于网页和桌面弹窗。';
 }
 
 async function loadBookWords(id, key) {
   try {
     const book = await post('playlist-detail', { book: id });
     if (key !== bookRenderKey) return;
-    $('bookInfo').textContent = book.missing.length
-      ? '缺少歌词 · ' + book.missing.join('、')
-      : '按出现歌曲数和出现次数排序';
+    if (book.missing.length) {
+      const box = element('details', '', 'missing-details');
+      box.append(element('summary', '缺少歌词 ' + book.missing.length + ' 首'));
+      box.append(element('p', book.missing.join('、')));
+      $('bookInfo').replaceChildren(box);
+    } else {
+      $('bookInfo').textContent = '按歌曲数与出现次数排序';
+    }
     playlistCards = book.cards;
     playlistPage = 0;
     renderPlaylistWords();
@@ -1834,6 +2115,7 @@ function renderTagSummary(cards) {
     else tags.forEach(t => counts.set(t, (counts.get(t) || 0) + 1));
   });
   const ordered = TAG_ORDER.filter(t => counts.has(t));
+  if (activeTagFilter && !ordered.includes(activeTagFilter)) activeTagFilter = '';
   const summary = $('tagSummary');
   summary.replaceChildren();
   summary.hidden = !ordered.length;
@@ -1853,6 +2135,8 @@ function renderTagSummary(cards) {
 }
 
 function renderPlaylistWords() {
+  if (!playlistCards.length) return;
+  playlistFilterKey = JSON.stringify(skipBelow);
   const query = $('playlistFilter').value.trim().toLowerCase();
   const afterDiff = playlistCards.filter(passesDifficulty);
   renderTagSummary(afterDiff);
@@ -1873,7 +2157,7 @@ function renderPlaylistWords() {
   const pageCount = Math.max(1, Math.ceil(visible.length / pageSize));
   playlistPage = Math.min(playlistPage, pageCount - 1);
   const start = playlistPage * pageSize;
-  $('wordCount').textContent = '显示 ' + visible.length + ' / ' + playlistCards.length + ' 个词'
+  $('wordCount').textContent = '显示 ' + countText(visible.length) + ' / ' + countText(afterDiff.length) + ' 个词'
     + (activeTagFilter ? ' · 标签：' + activeTagFilter : '')
     + (activeStarOnly ? ' · 仅收藏' : '');
   $('wordPage').textContent = visible.length ? (playlistPage + 1) + ' / ' + pageCount : '没有符合条件的词';
@@ -1925,20 +2209,33 @@ $('playlistFilter').oninput = () => {
   renderPlaylistWords();
 };
 
-async function saveSkipFilter() {
-  try {
-    const ja = Number($('skipJa').value);
-    const en = Number($('skipEn').value);
-    await post('priority-filter', { ja, en });
-    playlistPage = 0;
-    await refresh();
-  } catch (e) {
-    toast(e.message);
-  }
+function saveSkipFilter(lang, value) {
+  const level = Number(value);
+  if (skipBelow[lang] === level) return;
+  skipBelow[lang] = level;
+  filterPending++;
+  if (booksTab === 'mine') renderBooks();
+  if (draft) rangeChange();
+  filterSaves = filterSaves.then(async () => {
+    try {
+      await post('priority-filter', { [lang]: level });
+      model.study.skipBelow[lang] = level;
+    } catch (e) {
+      toast('筛选保存失败，已恢复原设置。' + e.message);
+    } finally {
+      if (!--filterPending) {
+        skipBelow = { ...model.study.skipBelow };
+        if (draft) rangeChange();
+        if (booksTab === 'mine') renderBooks();
+        await refresh();
+      }
+    }
+  });
 }
 
-$('skipJa').onchange = saveSkipFilter;
-$('skipEn').onchange = saveSkipFilter;
+$('skipJa').onchange = e => saveSkipFilter('ja', e.target.value);
+$('skipEn').onchange = e => saveSkipFilter('en', e.target.value);
+$('librarySkip').onchange = e => saveSkipFilter(draft.lang, e.target.value);
 
 $('wordPrev').onclick = () => {
   playlistPage = Math.max(0, playlistPage - 1);
@@ -1949,8 +2246,21 @@ $('wordNext').onclick = () => {
   renderPlaylistWords();
 };
 
+// A saved grade already triggers refresh() in its click handler. Only fetch
+// again for changes newer than that response, e.g. a grade in another window.
+let eventTimer, eventChange = -1;
+function syncEvents() {
+  if (saving) {
+    eventTimer = setTimeout(syncEvents, 32);
+    return;
+  }
+  if (!online || model?.change == null || eventChange > model.change) refresh();
+}
 const stream = new EventSource('/events');
-stream.onopen = refresh;
-stream.onmessage = refresh;
+stream.onmessage = event => {
+  eventChange = Number(event.data);
+  clearTimeout(eventTimer);
+  eventTimer = setTimeout(syncEvents, 32);
+};
 stream.onerror = () => connectivity(false);
 refresh();

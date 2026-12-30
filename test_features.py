@@ -281,23 +281,23 @@ class TC03GoalHeatmapForecast(FeatureBase):
         self.assertEqual(snap['heatmap'][-1]['count'], 2)
         self.assertTrue(all(isinstance(item['count'], int) for item in snap['heatmap']))
 
-        # Forecast: exact buckets for overdue/today, tomorrow and day +3, excluding mastered.
+        # Forecast: include short learning steps and longer FSRS reviews, excluding mastered.
         s2 = Study(':memory:')
         self.addCleanup(s2.db.close)
         today = date.fromtimestamp(self.now)
         a, b, c, d, e = (DECK[i]['word'] for i in range(5))
         s2.rate(a, 0, 'again', self.now)                    # due today + 600s -> bucket 0
         s2.rate(b, 0, 'again', self.now - 2 * 86400)        # overdue -> bucket 0
-        s2.rate(c, 0, 'hard', self.now)                     # due tomorrow -> bucket 1
-        s2.rate(d, 0, 'known', self.now + 2 * 86400)        # due day +3 -> bucket 3
+        s2.rate(c, 0, 'hard', self.now)                     # due in 15 minutes
+        s2.rate(d, 0, 'known', self.now + 86400)            # due day +3 -> bucket 3
         s2.master(e, 0, now=self.now)                       # mastered -> excluded
         fc = s2.snapshot(self.now)['forecast']
         self.assertEqual(len(fc), 7)
         self.assertEqual([item['day'] for item in fc],
                          [(today + timedelta(days=i)).isoformat() for i in range(7)])
         self.assertTrue(all(isinstance(item['label'], str) and item['label'] for item in fc))
-        self.assertEqual(fc[0]['count'], 2)
-        self.assertEqual(fc[1]['count'], 1)
+        self.assertEqual(fc[0]['count'], 3)
+        self.assertEqual(fc[1]['count'], 0)
         self.assertEqual(fc[2]['count'], 0)
         self.assertEqual(fc[3]['count'], 1)
         self.assertEqual(sum(item['count'] for item in fc), 4)

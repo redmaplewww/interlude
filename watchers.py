@@ -14,7 +14,7 @@ from pathlib import Path
 AGY_DB = Path.home() / ".gemini/antigravity/conversation_summaries.db"
 AGY_LOG = Path(os.environ.get("APPDATA", "")) / "Antigravity/logs/language_server.log"
 Z_LOGS = Path.home() / ".zcode/cli/log"
-LABELS = {"agy": "AGY", "zcode": "ZCode"}
+from agent_catalog import LABELS
 
 
 def epoch(s):

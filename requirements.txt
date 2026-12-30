@@ -5,3 +5,4 @@ comtypes>=1.4.8,<2
 SudachiPy>=0.7,<0.8
 sudachidict-core
 edge-tts>=6.1
+fsrs==6.3.4
