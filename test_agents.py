@@ -52,6 +52,26 @@ class AgentAdapterTests(unittest.TestCase):
             events=list(r.workbuddy(now+0.2))
             self.assertEqual([(e.source,e.session,e.active) for e in events],[('wb',sid,False)])
 
+    def test_workbuddy_computer_use_pip_single_tail_pass(self):
+        now=time.time()
+        with tempfile.TemporaryDirectory() as tmp:
+            log=Path(tmp)/'renderer.log'
+            r=RuntimeEvents(wb=Path(tmp)/'missing.db', started=now-2)
+            r.wb_log=log
+            stamp=time.strftime('%Y-%m-%dT%H:%M:%S',time.gmtime(now))+'.000Z'
+            lines=[
+                'not-json [ComputerUsePip] conversationId=broken running=true runSeq=1',
+                json.dumps({'timestamp':stamp,'message':['[ComputerUsePip] conversationId=null running=true runSeq=1']}),
+                json.dumps({'timestamp':stamp,'message':['[ComputerUsePip] conversationId=conv-42 running=true runSeq=1']}),
+            ]
+            log.write_text('\n'.join(lines)+'\n',encoding='utf-8')
+            events=list(r.workbuddy(now+0.1))
+            self.assertEqual([(e.source,e.session,e.active) for e in events],[('wb','conv-42',True)])
+            with log.open('a',encoding='utf-8') as f:
+                f.write(json.dumps({'timestamp':stamp,'message':['[ComputerUsePip] conversationId=conv-42 running=false runSeq=2']})+'\n')
+            events=list(r.workbuddy(now+0.2))
+            self.assertEqual([(e.source,e.session,e.active) for e in events],[('wb','conv-42',False)])
+
     def test_workbuddy_ignores_old_active_rows(self):
         now=time.time()
         with tempfile.TemporaryDirectory() as tmp:

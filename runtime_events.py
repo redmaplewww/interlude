@@ -91,6 +91,17 @@ class RuntimeEvents:
         # lifecycle state. Message text and paths are never inspected.
         if self.wb_log.is_file():
             for row in self.tail.lines(self.wb_log,131072):
+                if b'[ComputerUsePip]' in row:
+                    m=re.search(rb'conversationId=([\w-]+).*?running=(true|false) runSeq=\d+',row)
+                    if not m or m[1] in (b'null',b'undefined'):
+                        continue
+                    try:
+                        stamp=epoch(json.loads(row).get('timestamp'))
+                    except (ValueError,TypeError,AttributeError):
+                        continue
+                    if stamp and self.start<=stamp<=now+1 and now-stamp<10:
+                        yield Signal('wb',m[1].decode(),stamp,m[2]==b'true')
+                    continue
                 if b'cl-cloud-guard' not in row and b'cl-status-sync' not in row \
                         and b'conversation:context-usage' not in row:
                     continue
@@ -151,14 +162,6 @@ class RuntimeEvents:
                     stamp=(created or 0)/1000
                 values[str(sid)]=(0,active,stamp)
             yield from self.changes('wb',values,now)
-        if self.wb_log.is_file():
-            for row in self.tail.lines(self.wb_log,131072):
-                if b'[ComputerUsePip]' not in row:continue
-                m=re.search(rb'conversationId=([\w-]+).*?running=(true|false) runSeq=\d+',row)
-                if not m or m[1] in (b'null',b'undefined'):continue
-                stamp=epoch(json.loads(row).get('timestamp'))
-                if self.start<=stamp<=now+1 and now-stamp<10:
-                    yield Signal('wb',m[1].decode(),stamp,m[2]==b'true')
 
     def open_code(self,now):
         if not self.opencode.is_file() or not self.dirty(self.opencode):return
