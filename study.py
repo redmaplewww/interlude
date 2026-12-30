@@ -636,20 +636,39 @@ class Study:
             if not isinstance(word, str) or not word:
                 raise ValueError('无效词卡')
             row = self.db.execute('SELECT * FROM cards WHERE word=?', (word,)).fetchone()
-            if not row:
-                raise ValueError('找不到该词卡')
-            key = self._ensure_vocab(word, self.priority_cards.get(word) or self.current.get(word), now)
-            shared = self._global_state(key) or {}
-            due = row['due'] if row['due'] is not None else shared.get('due', now)
+            item = self.priority_cards.get(word) or self.current.get(word)
+            if row:
+                key = self._ensure_vocab(word, item, now)
+                shared = self._global_state(key) or {}
+            else:
+                key = self._active_keys.get(word)
+                if not key:
+                    mapped = self.db.execute(
+                        'SELECT vocab_key FROM vocab_card_map WHERE card_id=?', (word,)
+                    ).fetchone()
+                    key = mapped['vocab_key'] if mapped else None
+                shared = self._global_state(key) if key else None
+                if not shared:
+                    raise ValueError('找不到该词卡')
+                key = self._ensure_vocab(word, item, now)
+            stage = max(int(row['stage'] or 0) if row else 0, int(shared.get('stage', 0)))
+            due = row['due'] if row and row['due'] is not None else shared.get('due', now)
             if due is None or due > now:
                 due = now
-            self.db.execute('UPDATE cards SET mastered=0, due=?, version=? WHERE word=?',
-                            (due, row['version']+1, word))
-            self._touch_vocab(key, now, dict(stage=max(int(row['stage'] or 0), int(shared.get('stage', 0))),
-                                            due=due, mistakes=max(int(row['mistakes'] or 0), int(shared.get('mistakes', 0))),
-                                            trouble=max(int(row['trouble'] or 0), int(shared.get('trouble', 0))),
-                                            streak=max(int(row['streak'] or 0), int(shared.get('streak', 0))),
-                                            mastered=0))
+            mistakes = max(int(row['mistakes'] or 0) if row else 0, int(shared.get('mistakes', 0)))
+            trouble = max(int(row['trouble'] or 0) if row else 0, int(shared.get('trouble', 0)))
+            streak = max(int(row['streak'] or 0) if row else 0, int(shared.get('streak', 0)))
+            if row:
+                self.db.execute('UPDATE cards SET mastered=0, due=?, version=? WHERE word=?',
+                                (due, row['version']+1, word))
+            else:
+                self.db.execute(
+                    """INSERT INTO cards
+                       (word,stage,due,mistakes,trouble,streak,version,mastered)
+                       VALUES (?,?,?,?,?,?,1,0)""",
+                    (word, stage, due, mistakes, trouble, streak))
+            self._touch_vocab(key, now, dict(stage=stage, due=due, mistakes=mistakes,
+                                            trouble=trouble, streak=streak, mastered=0))
             self.revision += 1
         return dict(ok=True, word=word)
 
