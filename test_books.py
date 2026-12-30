@@ -272,6 +272,42 @@ class Books(unittest.TestCase):
         text_en, lang_en = self.s.pronunciation(cards['abandon']['id'])
         self.assertEqual((text_en, lang_en), ('abandon', 'en'))
 
+    def test_cross_book_unmaster_restores_shared_word(self):
+        cet6_first = entries('cet6')[0]
+        tem4_match = next(c for c in entries('tem4') if c['word'].casefold() == cet6_first['word'].casefold())
+        self.assertNotEqual(cet6_first['id'], tem4_match['id'])
+
+        self.s.choose('cet6', cet6_first['number'], cet6_first['number'], False)
+        self.s.rate(cet6_first['id'], 0, 'known', self.now)
+        self.s.master(cet6_first['id'], 1, now=self.now + 1)
+
+        # Switch to another book containing the same word; it appears as mastered under the new card id.
+        self.s.choose('tem4', tem4_match['number'], tem4_match['number'], False)
+        listed = self.s.mastered_page(0)
+        self.assertEqual(listed['count'], 1)
+        self.assertEqual(listed['items'][0]['id'], tem4_match['id'])
+
+        # Unmastering via the new book's card id should succeed and sync back to all books.
+        self.assertEqual(self.s.unmaster(tem4_match['id'], now=self.now + 2),
+                         dict(ok=True, word=tem4_match['id']))
+        self.assertEqual(self.s.mastered_page(0)['count'], 0)
+        restored = self.s.snapshot(self.now + 2)
+        self.assertEqual(restored['masteredCount'], 0)
+        self.assertEqual(restored['pending'], 1)
+        self.assertEqual(restored['next']['id'], tem4_match['id'])
+        self.assertEqual(restored['next']['memory']['reviews'], 1)
+        self.assertGreater(self.s.rate(tem4_match['id'], restored['next']['version'], 'known', self.now + 3), 0)
+
+        # Original book reflects the restored state as well.
+        self.s.choose('cet6', cet6_first['number'], cet6_first['number'], False)
+        self.assertEqual(self.s.mastered_page(0)['count'], 0)
+
+        # Unknown or never-studied cards must still be rejected without writing to cards.
+        before_cards = self.s.db.execute('SELECT count(*) FROM cards').fetchone()[0]
+        with self.assertRaises(ValueError):
+            self.s.unmaster('not-a-real-card', now=self.now + 4)
+        self.assertEqual(self.s.db.execute('SELECT count(*) FROM cards').fetchone()[0], before_cards)
+
 
 if __name__ == '__main__':
     unittest.main()
